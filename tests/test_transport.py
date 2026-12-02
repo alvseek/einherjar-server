@@ -155,6 +155,18 @@ def test_effort_is_refused_on_a_target_that_cannot_apply_it() -> None:
     assert "--effort" not in plain
 
 
+@pytest.mark.parametrize("level", ["", " ", "\t"])
+def test_explicit_blank_effort_is_refused_like_a_blank_model(level: str) -> None:
+    """Blank is an absent value, not a level, so it fails here rather than in the platform."""
+    with pytest.raises(PlatformError, match="blank"):
+        resolve_effort("claude", level)
+
+
+def test_an_unknown_platform_is_refused_before_effort_is_resolved() -> None:
+    with pytest.raises(ValueError, match="unknown platform"):
+        argv_for(TurnRequest("cursor", "new", "x", "hello", effort="high"))
+
+
 def test_run_turn_captures_the_reply() -> None:
     seen: dict = {}
 

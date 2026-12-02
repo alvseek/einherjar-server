@@ -116,6 +116,8 @@ def resolve_effort(platform: str, effort: str | None) -> str | None:
     """
     if effort is None:
         return None
+    if not effort.strip():
+        raise PlatformError("explicit effort is blank: pass a level or omit --effort")
     if platform != "claude":
         raise PlatformError(
             f"--effort applies to Claude Code targets only, and this target is {platform}. "
@@ -126,6 +128,8 @@ def resolve_effort(platform: str, effort: str | None) -> str | None:
 
 def argv_for(request: TurnRequest) -> list[str]:
     """The exact command line for one turn. This is the whole platform-specific surface."""
+    if request.platform not in ("opencode", "claude"):
+        raise ValueError(f"unknown platform {request.platform!r}: expected 'claude' or 'opencode'")
     effort = resolve_effort(request.platform, request.effort)
     if request.platform == "opencode":
         # --auto is what makes a non-interactive run possible: a permission prompt has nobody to
@@ -147,8 +151,6 @@ def argv_for(request: TurnRequest) -> list[str]:
         if effort is not None:
             argv += ["--effort", effort]
         return argv + [request.prompt]
-
-    raise ValueError(f"unknown platform {request.platform!r}: expected 'claude' or 'opencode'")
 
 
 def resolve_command(argv: list[str]) -> list[str]:
