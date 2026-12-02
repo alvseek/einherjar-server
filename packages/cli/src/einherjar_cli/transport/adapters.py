@@ -34,6 +34,7 @@ class TurnRequest:
     session_ref: str
     prompt: str
     model: str | None = None
+    effort: str | None = None
 
 
 def detect_platform(env: Mapping[str, str] | None = None) -> str:
@@ -105,8 +106,27 @@ def resolve_model(
     return model
 
 
+def resolve_effort(platform: str, effort: str | None) -> str | None:
+    """Claude Code's effort level, or ``None`` when no level was asked for.
+
+    The value travels through unchanged: Claude Code owns the vocabulary of levels, and a level it
+    adds later keeps working without a list here going stale. A platform that cannot apply it is
+    refused rather than quietly ignored, because a setting the caller believes took effect is worse
+    than one it never could have set.
+    """
+    if effort is None:
+        return None
+    if platform != "claude":
+        raise PlatformError(
+            f"--effort applies to Claude Code targets only, and this target is {platform}. "
+            "Omit --effort for an OpenCode worker, or choose a Claude Code target."
+        )
+    return effort
+
+
 def argv_for(request: TurnRequest) -> list[str]:
     """The exact command line for one turn. This is the whole platform-specific surface."""
+    effort = resolve_effort(request.platform, request.effort)
     if request.platform == "opencode":
         # --auto is what makes a non-interactive run possible: a permission prompt has nobody to
         # answer it, so anything not explicitly denied is approved.
@@ -124,6 +144,8 @@ def argv_for(request: TurnRequest) -> list[str]:
         )
         if request.model:
             argv += ["--model", request.model]
+        if effort is not None:
+            argv += ["--effort", effort]
         return argv + [request.prompt]
 
     raise ValueError(f"unknown platform {request.platform!r}: expected 'claude' or 'opencode'")

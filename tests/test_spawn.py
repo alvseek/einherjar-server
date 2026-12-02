@@ -75,6 +75,71 @@ async def test_spawn_is_anonymous_blocking_and_resumable(
     assert requests[0].model == "provider/model"
 
 
+@pytest.mark.parametrize("command", ["spawn", "ask"])
+async def test_effort_reaches_a_claude_turn(
+    command: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Effort travels with the model, on a fresh session and on a resumed one."""
+    monkeypatch.setenv("EINHERJAR_PLATFORM", "claude")
+    registry = FakeRegistry()
+    requests: list[TurnRequest] = []
+
+    def runner(request: TurnRequest) -> subprocess.CompletedProcess:
+        requests.append(request)
+        return subprocess.CompletedProcess([], 0, stdout="done\n", stderr="")
+
+    common = dict(
+        prompt="Task",
+        effort="xhigh",
+        settings=SETTINGS,
+        registry=registry,
+        runner=runner,
+        project="proj",
+        out=io.StringIO(),
+        err=io.StringIO(),
+        buffer=PendingBuffer(tmp_path / f"{command}.jsonl"),
+    )
+    if command == "spawn":
+        assert await spawn(**common) == 0
+    else:
+        assert await ask("3f8a2b1c-9d4e-4f7a-8e2b-5c6d9a1b4e7f", **common) == 0
+
+    request = requests[0]
+    assert request.effort == "xhigh"
+    argv = argv_for(request)
+    assert argv[argv.index("--effort") + 1] == "xhigh"
+    assert request.mode == ("new" if command == "spawn" else "resume")
+
+
+async def test_effort_is_refused_before_any_row_exists(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A setting that cannot be applied is refused out loud, not dropped on the floor."""
+    monkeypatch.setenv("EINHERJAR_PLATFORM", "opencode")
+    registry, err = FakeRegistry(), io.StringIO()
+    started: list[TurnRequest] = []
+
+    def runner(request: TurnRequest) -> subprocess.CompletedProcess:
+        started.append(request)
+        return subprocess.CompletedProcess([], 0, stdout="", stderr="")
+
+    code = await spawn(
+        prompt="Task",
+        effort="high",
+        settings=SETTINGS,
+        registry=registry,
+        runner=runner,
+        project="proj",
+        out=io.StringIO(),
+        err=err,
+        buffer=PendingBuffer(tmp_path / "pending.jsonl"),
+    )
+    assert code == 1
+    assert "--effort" in err.getvalue()
+    assert registry.created == []
+    assert started == []
+
+
 @pytest.mark.parametrize("failure", ["exit", "exception"])
 async def test_spawn_preserves_failure_tracking(failure: str, tmp_path: Path) -> None:
     registry, err = FakeRegistry(), io.StringIO()

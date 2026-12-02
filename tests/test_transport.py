@@ -15,6 +15,7 @@ from einherjar_cli.transport.adapters import (
     create_session,
     detect_platform,
     platform_for_ref,
+    resolve_effort,
     resolve_model,
     run_turn,
 )
@@ -114,6 +115,44 @@ def test_opencode_names_the_fleet_model_when_none_is_given() -> None:
 def test_claude_keeps_its_own_default_model() -> None:
     assert resolve_model("claude", None, {}) is None
     assert "--model" not in argv_for(TurnRequest("claude", "new", UUID, "hello"))
+
+
+def test_claude_carries_an_effort_level() -> None:
+    """Effort rides beside the model: a target keeps its default model and still asks for more."""
+    new = argv_for(TurnRequest("claude", "new", UUID, "hello", "sonnet", "high"))
+    assert new == [
+        "claude",
+        "--print",
+        "--session-id",
+        UUID,
+        "--model",
+        "sonnet",
+        "--effort",
+        "high",
+        "hello",
+    ]
+    resumed = argv_for(TurnRequest("claude", "resume", UUID, "hello", effort="xhigh"))
+    assert resumed == ["claude", "--print", "--resume", UUID, "--effort", "xhigh", "hello"]
+
+
+def test_no_effort_leaves_the_claude_command_unchanged() -> None:
+    assert resolve_effort("claude", None) is None
+    assert "--effort" not in argv_for(TurnRequest("claude", "new", UUID, "hello", "sonnet"))
+
+
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max", "a-level-from-later"])
+def test_effort_passes_through_unnamed_by_the_client(level: str) -> None:
+    """The client carries no list of levels, so one Claude Code adds later still works."""
+    assert resolve_effort("claude", level) == level
+
+
+def test_effort_is_refused_on_a_target_that_cannot_apply_it() -> None:
+    with pytest.raises(PlatformError, match="--effort"):
+        resolve_effort("opencode", "high")
+    with pytest.raises(PlatformError, match="--effort"):
+        argv_for(TurnRequest("opencode", "new", "ses_abc", "hello", effort="high"))
+    plain = argv_for(TurnRequest("opencode", "new", "ses_abc", "hello"))
+    assert "--effort" not in plain
 
 
 def test_run_turn_captures_the_reply() -> None:

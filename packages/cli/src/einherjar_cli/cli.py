@@ -35,6 +35,7 @@ from einherjar_cli.transport.adapters import (
     detect_platform,
     is_opencode_session_ref,
     platform_for_ref,
+    resolve_effort,
     resolve_model,
     run_turn,
 )
@@ -188,6 +189,7 @@ async def ask(
     prompt: str,
     theme: str = "",
     model: str | None = None,
+    effort: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -203,6 +205,7 @@ async def ask(
         prompt=prompt,
         theme=theme,
         model=model,
+        effort=effort,
         warm_parent=warm_parent,
         settings=settings,
         registry=registry,
@@ -221,6 +224,7 @@ async def _ask(
     prompt: str,
     theme: str = "",
     model: str | None = None,
+    effort: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -234,6 +238,7 @@ async def _ask(
     buffer = buffer or PendingBuffer()
     try:
         resolved_model = resolve_model(target.platform, model)
+        resolved_effort = resolve_effort(target.platform, effort)
     except PlatformError as exc:
         print(str(exc), file=err)
         return 1
@@ -258,6 +263,7 @@ async def _ask(
         session_ref=target.ref,
         prompt=text,
         model=resolved_model,
+        effort=resolved_effort,
     )
     started = datetime.now(timezone.utc).astimezone()
     try:
@@ -451,6 +457,7 @@ async def spawn(
     prompt: str,
     theme: str = "",
     model: str | None = None,
+    effort: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -467,6 +474,7 @@ async def spawn(
         prompt=prompt,
         theme=theme,
         model=model,
+        effort=effort,
         warm_parent=warm_parent,
         settings=settings,
         registry=registry,
@@ -517,12 +525,18 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p.add_argument("--prompt", required=True)
     ask_p.add_argument("--theme", default="")
     ask_p.add_argument("--model", default=None)
+    ask_p.add_argument(
+        "--effort", default=None, help="Claude Code effort level; refused on OpenCode"
+    )
     ask_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     spawn_p = sub.add_parser("spawn", help="start a fresh session without fleet awakening")
     spawn_p.add_argument("--prompt", required=True)
     spawn_p.add_argument("--theme", default="")
     spawn_p.add_argument("--model", default=None)
+    spawn_p.add_argument(
+        "--effort", default=None, help="Claude Code effort level; refused on OpenCode"
+    )
     spawn_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     result_p = sub.add_parser("result", help="read a turn's envelope or its whole log")
@@ -594,6 +608,7 @@ async def _main(args: argparse.Namespace) -> int:
                 prompt=args.prompt,
                 theme=args.theme,
                 model=args.model,
+                effort=args.effort,
                 warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,
@@ -604,6 +619,7 @@ async def _main(args: argparse.Namespace) -> int:
                 prompt=args.prompt,
                 theme=args.theme,
                 model=args.model,
+                effort=args.effort,
                 warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,
