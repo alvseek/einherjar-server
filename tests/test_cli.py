@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -15,9 +16,11 @@ from einherjar_cli.cli import (
     append_reply,
     ask,
     awaken_prompt,
+    build_parser,
     resolve_target,
     result,
     sessions,
+    spawn,
     wrap_up,
 )
 from einherjar_cli.registry.client import RegistryError
@@ -87,6 +90,51 @@ def test_the_awakening_names_the_served_overlay() -> None:
     assert "https://hermod.example/mcp" in text
     assert "backend-django" in text
     assert "Review the API" in text
+
+
+@pytest.mark.parametrize("command", [["ask", "Backend Django"], ["spawn"]])
+def test_warm_parent_flag_is_optional_on_both_commands(command) -> None:
+    parser = build_parser()
+    assert not parser.parse_args([*command, "--prompt", "review"]).warm_parent
+    assert parser.parse_args([*command, "--prompt", "review", "--warm-parent"]).warm_parent
+
+
+@pytest.mark.parametrize("target", [None, "Backend Django", "ses_existing"])
+async def test_warming_wraps_the_shared_worker_wait(monkeypatch, target) -> None:
+    monkeypatch.setenv("EINHERJAR_PLATFORM", "opencode")
+    events = []
+
+    @contextmanager
+    def warming(enabled):
+        events.append(("start", enabled))
+        try:
+            yield
+        finally:
+            events.append(("stop", enabled))
+
+    def run(request):
+        events.append(("worker", request.model))
+        return runner_ok(request)
+
+    monkeypatch.setattr("einherjar_cli.cli.warm_parent_during_wait", warming)
+    registry, out, err = FakeRegistry(), io.StringIO(), io.StringIO()
+    options = dict(
+        prompt="Review the API",
+        model="openai/gpt-6.1-terra#high",
+        warm_parent=True,
+        settings=SETTINGS,
+        registry=registry,
+        project="proj",
+        runner=run,
+        out=out,
+        err=err,
+    )
+    code = await (spawn(**options) if target is None else ask(target, **options))
+
+    assert code == 0
+    assert events == [("start", True), ("worker", "openai/gpt-6.1-terra#high"), ("stop", True)]
+    assert registry.updated == [("u-1", "completed", None)]
+    assert "hello from the agent" in out.getvalue()
 
 
 async def test_ask_records_spawns_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:

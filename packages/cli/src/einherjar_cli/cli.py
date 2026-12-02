@@ -20,6 +20,7 @@ from typing import Callable, TextIO
 
 from einherjar_cli.auth.login import login as run_login
 from einherjar_cli.auth.tokens import TokenStore
+from einherjar_cli.parent_warming import warm_parent_during_wait
 from einherjar_cli.registry.client import RegistryClient, RegistryError
 from einherjar_cli.settings import ClientSettings
 from einherjar_cli.state.machine import machine_id, machine_label
@@ -183,6 +184,7 @@ async def ask(
     prompt: str,
     theme: str = "",
     model: str | None = None,
+    warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
     buffer: PendingBuffer | None = None,
@@ -197,6 +199,7 @@ async def ask(
         prompt=prompt,
         theme=theme,
         model=model,
+        warm_parent=warm_parent,
         settings=settings,
         registry=registry,
         buffer=buffer,
@@ -214,6 +217,7 @@ async def _ask(
     prompt: str,
     theme: str = "",
     model: str | None = None,
+    warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
     buffer: PendingBuffer | None = None,
@@ -254,7 +258,8 @@ async def _ask(
     started = datetime.now(timezone.utc).astimezone()
     try:
         await asyncio.to_thread(ensure_session, target, theme)
-        result = await asyncio.to_thread(runner, request)
+        with warm_parent_during_wait(warm_parent):
+            result = await asyncio.to_thread(runner, request)
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
         await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
         print(f"the turn could not start: {exc}", file=err)
@@ -426,6 +431,7 @@ async def spawn(
     prompt: str,
     theme: str = "",
     model: str | None = None,
+    warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
     buffer: PendingBuffer | None = None,
@@ -441,6 +447,7 @@ async def spawn(
         prompt=prompt,
         theme=theme,
         model=model,
+        warm_parent=warm_parent,
         settings=settings,
         registry=registry,
         buffer=buffer,
@@ -490,11 +497,13 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p.add_argument("--prompt", required=True)
     ask_p.add_argument("--theme", default="")
     ask_p.add_argument("--model", default=None)
+    ask_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     spawn_p = sub.add_parser("spawn", help="start a fresh session without fleet awakening")
     spawn_p.add_argument("--prompt", required=True)
     spawn_p.add_argument("--theme", default="")
     spawn_p.add_argument("--model", default=None)
+    spawn_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     result_p = sub.add_parser("result", help="read a turn's envelope or its whole log")
     result_p.add_argument("ref")
@@ -551,6 +560,7 @@ async def _main(args: argparse.Namespace) -> int:
                 prompt=args.prompt,
                 theme=args.theme,
                 model=args.model,
+                warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,
             )
@@ -560,6 +570,7 @@ async def _main(args: argparse.Namespace) -> int:
                 prompt=args.prompt,
                 theme=args.theme,
                 model=args.model,
+                warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,
             )
