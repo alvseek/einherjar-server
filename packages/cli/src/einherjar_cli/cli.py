@@ -30,12 +30,16 @@ from einherjar_cli.transport.adapters import (
     Mode,
     PlatformError,
     TurnRequest,
+    calling_opencode_session,
     create_session,
     detect_platform,
+    is_opencode_session_ref,
     platform_for_ref,
     resolve_model,
     run_turn,
 )
+from einherjar_cli.transport.session_context import ContextUsage, read_context_usage
+from einherjar_cli.tray.activity import worker_tray_wait
 
 WRAP_PROMPT = (
     "Please run your wrap-up procedure now: save your episodic memory and conclude this session "
@@ -258,7 +262,7 @@ async def _ask(
     started = datetime.now(timezone.utc).astimezone()
     try:
         await asyncio.to_thread(ensure_session, target, theme)
-        with warm_parent_during_wait(warm_parent):
+        with worker_tray_wait() as report, warm_parent_during_wait(warm_parent, report):
             result = await asyncio.to_thread(runner, request)
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
         await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
@@ -268,6 +272,8 @@ async def _ask(
     if result.returncode != 0:
         await _close_turn(registry, buffer, stored, row, err, "failed", result.stderr or "")
         print(result.stderr or "the turn failed", file=err)
+        usage = await asyncio.to_thread(read_context_usage, target.ref)
+        print(_context_line(usage), file=err)
         return 1
 
     await _close_turn(registry, buffer, stored, row, err, "completed")
@@ -275,6 +281,7 @@ async def _ask(
     answer = result.stdout or ""
     output = append_reply(target.ref, answer)
     finished = datetime.now(timezone.utc).astimezone()
+    usage = await asyncio.to_thread(read_context_usage, target.ref)
     print(target.ref, file=out)
     print(
         envelope(
@@ -285,6 +292,7 @@ async def _ask(
             output_path=output,
             started=started,
             finished=finished,
+            context_usage=usage,
         ),
         file=out,
         end="",
@@ -398,6 +406,16 @@ def append_reply(ref: str, text: str) -> Path:
     return path
 
 
+def _context_line(usage: ContextUsage | None) -> str:
+    if usage is None:
+        return "context:    unknown"
+    used, limit = usage.input_tokens, usage.input_limit
+    line = f"context:    {used:,} / {limit:,} tokens ({used / limit:.1%})"
+    if used * 3 > limit * 2:
+        line += "; start a fresh session if more work is needed."
+    return line
+
+
 def envelope(
     *,
     ref: str,
@@ -408,6 +426,7 @@ def envelope(
     started: datetime,
     finished: datetime | None = None,
     error: str | None = None,
+    context_usage: ContextUsage | None = None,
 ) -> str:
     """What one turn hands back: who it was, how it ended, where the log is, the reply."""
     head = [
@@ -420,6 +439,7 @@ def envelope(
     if finished is not None:
         head.append(f"finished:   {finished.isoformat(timespec='seconds')}")
     head.append(f"output:     {output_path}")
+    head.append(_context_line(context_usage))
     if error:
         head.append(f"error:      {error}")
     body = answer if answer.endswith("\n") or not answer else answer + "\n"
@@ -511,6 +531,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--full", action="store_true", help="print the log of every turn instead of the envelope"
     )
 
+    context_p = sub.add_parser("context", help="read the latest measured OpenCode context")
+    context_p.add_argument("ref", nargs="?", help="session ref; defaults to this OpenCode session")
+
     wrap_p = sub.add_parser("wrap-up", help="close a teammate's session")
     wrap_p.add_argument("ref")
 
@@ -525,6 +548,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 async def _main(args: argparse.Namespace) -> int:
+    if args.command == "context":
+        ref = args.ref if args.ref is not None else calling_opencode_session()
+        if ref is None:
+            print("Could not identify this OpenCode session. Pass a session ref.", file=sys.stderr)
+            return 1
+        if platform_for_ref(ref) != "claude" and not is_opencode_session_ref(ref):
+            print("Pass a valid session ref.", file=sys.stderr)
+            return 1
+        print(_context_line(await asyncio.to_thread(read_context_usage, ref)))
+        return 0
+
     settings = ClientSettings.load()
     store = TokenStore()
 

@@ -29,6 +29,21 @@ class Attempt:
     outcome: str
 
 
+@dataclass(frozen=True)
+class WarmingStatus:
+    check_at: float | None = None
+    sending: bool = False
+
+
+def _report(observer: Callable[[WarmingStatus], None] | None, status: WarmingStatus) -> None:
+    if observer is not None:
+        try:
+            observer(status)
+        except Exception:
+            # The tray is observational. An unavailable observer cannot stop warming.
+            pass
+
+
 def _take_lock(handle: BinaryIO) -> bool:
     """Lock a stable file; the OS releases ownership even if this process dies."""
     try:
@@ -76,37 +91,45 @@ def _save_attempt(path: Path, attempt: Attempt) -> None:
 
 
 def _check_deadline(
-    parent: OpenCodeParent, path: Path, stop: threading.Event, clock: Callable[[], float]
+    parent: OpenCodeParent,
+    path: Path,
+    stop: threading.Event,
+    clock: Callable[[], float],
+    observer: Callable[[WarmingStatus], None] | None = None,
 ) -> float:
+    def waiting(delay: float = _ACTIVITY_RECHECK, check_at: float | None = None) -> float:
+        _report(observer, WarmingStatus(check_at=check_at))
+        return delay
+
     activity = parent.observe()
     if activity is None or stop.is_set():
-        return _ACTIVITY_RECHECK
+        return waiting()
     requested_at = activity.requested_at
     try:
         attempt = _read_attempt(path)
     except (OSError, TypeError, ValueError):
         # A corrupt checkpoint may hide a send. Only a newer ordinary request can supersede it.
         if requested_at <= path.stat().st_mtime:
-            return _ACTIVITY_RECHECK
+            return waiting()
         attempt = None
 
     latest = requested_at
     if attempt is not None:
         if attempt.request_id == activity.request_id:
             if attempt.outcome != "hit":
-                return _ACTIVITY_RECHECK
+                return waiting()
             latest = attempt.attempted_at
         elif requested_at <= attempt.requested_at:
-            return _ACTIVITY_RECHECK
+            return waiting()
 
     now = clock()
     age = now - latest
     if not 0 <= age < activity.lifetime:
-        return _ACTIVITY_RECHECK
+        return waiting()
     if age < activity.interval:
-        return activity.interval - age
+        return waiting(activity.interval - age, latest + activity.interval)
     if not activity.safe:
-        return _ACTIVITY_RECHECK
+        return waiting()
 
     due = latest + activity.interval
     expires = latest + activity.lifetime
@@ -121,6 +144,8 @@ def _check_deadline(
         attempt = Attempt(activity.request_id, requested_at, send_time, "pending")
         _save_attempt(path, attempt)
         pending = attempt
+        if observer is not None and not stop.is_set() and due <= clock() < expires:
+            _report(observer, WarmingStatus(sending=True))
         return not stop.is_set() and due <= clock() < expires
 
     try:
@@ -128,11 +153,12 @@ def _check_deadline(
     except Exception:
         hit = False
     if pending is None:
-        return _ACTIVITY_RECHECK
+        return waiting()
     _save_attempt(path, replace(pending, outcome="hit" if hit else "failed"))
     if not hit:
-        return _ACTIVITY_RECHECK
-    return max(0.0, activity.interval - (clock() - pending.attempted_at))
+        return waiting()
+    check_at = pending.attempted_at + activity.interval
+    return waiting(max(0.0, check_at - clock()), check_at)
 
 
 def _wait_for_parent(stop: threading.Event) -> OpenCodeParent | None:
@@ -144,7 +170,7 @@ def _wait_for_parent(stop: threading.Event) -> OpenCodeParent | None:
     return None
 
 
-def _run(stop: threading.Event) -> None:
+def _run(stop: threading.Event, observer: Callable[[WarmingStatus], None] | None) -> None:
     try:
         parent = _wait_for_parent(stop)
         if parent is None or stop.is_set():
@@ -157,20 +183,26 @@ def _run(stop: threading.Event) -> None:
             while not stop.is_set() and not _take_lock(lock):
                 stop.wait(_OWNER_RETRY)
             while not stop.is_set():
-                stop.wait(_check_deadline(parent, checkpoint, stop, time.time))
+                stop.wait(_check_deadline(parent, checkpoint, stop, time.time, observer))
     except Exception:
         # Optional warming and its local bookkeeping cannot fail the worker turn.
         return
+    finally:
+        _report(observer, WarmingStatus())
 
 
 @contextmanager
-def warm_parent_during_wait(enabled: bool) -> Iterator[None]:
+def warm_parent_during_wait(
+    enabled: bool, observer: Callable[[WarmingStatus], None] | None = None
+) -> Iterator[None]:
     if not enabled:
         yield
         return
     stop = threading.Event()
     try:
-        threading.Thread(target=_run, args=(stop,), daemon=True, name="parent-warming").start()
+        threading.Thread(
+            target=_run, args=(stop, observer), daemon=True, name="parent-warming"
+        ).start()
     except RuntimeError:
         pass
     try:

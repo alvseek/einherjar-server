@@ -13,6 +13,8 @@ import pytest
 from einherjar_cli.cli import (
     WRAP_PROMPT,
     Target,
+    _context_line,
+    _main,
     append_reply,
     ask,
     awaken_prompt,
@@ -27,6 +29,7 @@ from einherjar_cli.registry.client import RegistryError
 from einherjar_cli.settings import ClientSettings
 from einherjar_cli.state.pending import PendingBuffer
 from einherjar_cli.transport.adapters import PlatformError, TurnRequest
+from einherjar_cli.transport.session_context import ContextUsage
 
 SETTINGS = ClientSettings(
     base_url="https://einherjar.example",
@@ -34,6 +37,11 @@ SETTINGS = ClientSettings(
     client_id="einherjar-cli",
     project_mcp_url="https://hermod.example/mcp",
 )
+
+
+@pytest.fixture(autouse=True)
+def no_real_context_lookup(monkeypatch):
+    monkeypatch.setattr("einherjar_cli.cli.read_context_usage", lambda ref: None)
 
 
 class FakeRegistry:
@@ -99,13 +107,64 @@ def test_warm_parent_flag_is_optional_on_both_commands(command) -> None:
     assert parser.parse_args([*command, "--prompt", "review", "--warm-parent"]).warm_parent
 
 
+@pytest.mark.parametrize(
+    "used,limit,expected",
+    [
+        (599_999, 900_000, "599,999 / 900,000 tokens (66.7%)"),
+        (600_000, 900_000, "600,000 / 900,000 tokens (66.7%)"),
+        (
+            600_001,
+            900_000,
+            "600,001 / 900,000 tokens (66.7%); start a fresh session if more work is needed.",
+        ),
+    ],
+)
+def test_context_advice_uses_exact_tokens_not_rounded_percentage(used, limit, expected):
+    assert _context_line(ContextUsage(used, limit)) == f"context:    {expected}"
+
+
+@pytest.mark.parametrize("explicit", [True, False])
+async def test_context_command_reads_explicit_ref_or_self_without_registry(
+    monkeypatch, capsys, explicit
+):
+    monkeypatch.setenv("OPENCODE", "1")
+    monkeypatch.setenv("OPENCODE_SESSION_ID", "ses_self")
+    monkeypatch.delenv("CLAUDECODE", raising=False)
+    monkeypatch.setenv("EINHERJAR_PLATFORM", "claude")
+    monkeypatch.setattr(
+        "einherjar_cli.cli.RegistryClient", lambda **kwargs: pytest.fail("opened fleet registry")
+    )
+    refs = []
+
+    def read(ref):
+        refs.append(ref)
+        return ContextUsage(540_000, 1_000_000)
+
+    monkeypatch.setattr("einherjar_cli.cli.read_context_usage", read)
+    args = ["context", "ses_worker"] if explicit else ["context"]
+    assert await _main(build_parser().parse_args(args)) == 0
+    assert refs == ["ses_worker" if explicit else "ses_self"]
+    assert capsys.readouterr().out == "context:    540,000 / 1,000,000 tokens (54.0%)\n"
+
+
+async def test_context_command_refuses_to_guess_the_calling_session(monkeypatch, capsys):
+    monkeypatch.delenv("OPENCODE_SESSION_ID", raising=False)
+    assert await _main(build_parser().parse_args(["context"])) == 1
+    assert "Pass a session ref." in capsys.readouterr().err
+
+
+async def test_context_command_reports_an_unavailable_reading(capsys):
+    assert await _main(build_parser().parse_args(["context", "ses_worker"])) == 0
+    assert capsys.readouterr().out == "context:    unknown\n"
+
+
 @pytest.mark.parametrize("target", [None, "Backend Django", "ses_existing"])
 async def test_warming_wraps_the_shared_worker_wait(monkeypatch, target) -> None:
     monkeypatch.setenv("EINHERJAR_PLATFORM", "opencode")
     events = []
 
     @contextmanager
-    def warming(enabled):
+    def warming(enabled, observer):
         events.append(("start", enabled))
         try:
             yield
@@ -116,7 +175,12 @@ async def test_warming_wraps_the_shared_worker_wait(monkeypatch, target) -> None
         events.append(("worker", request.model))
         return runner_ok(request)
 
+    def read(ref):
+        events.append(("context", ref))
+        return ContextUsage(680_000, 1_000_000)
+
     monkeypatch.setattr("einherjar_cli.cli.warm_parent_during_wait", warming)
+    monkeypatch.setattr("einherjar_cli.cli.read_context_usage", read)
     registry, out, err = FakeRegistry(), io.StringIO(), io.StringIO()
     options = dict(
         prompt="Review the API",
@@ -132,8 +196,14 @@ async def test_warming_wraps_the_shared_worker_wait(monkeypatch, target) -> None
     code = await (spawn(**options) if target is None else ask(target, **options))
 
     assert code == 0
-    assert events == [("start", True), ("worker", "openai/gpt-6.1-terra#high"), ("stop", True)]
+    assert events == [
+        ("start", True),
+        ("worker", "openai/gpt-6.1-terra#high"),
+        ("stop", True),
+        ("context", registry.created[0]["session_ref"]),
+    ]
     assert registry.updated == [("u-1", "completed", None)]
+    assert "context:    680,000 / 1,000,000 tokens (68.0%);" in out.getvalue()
     assert "hello from the agent" in out.getvalue()
 
 
@@ -204,8 +274,9 @@ async def test_a_failed_turn_closes_its_row_as_failed() -> None:
     )
 
     assert code == 1
-    assert registry.updated[0][1] == "failed"
+    assert registry.updated == [("u-1", "failed", "awakening failed\n")]
     assert "awakening failed" in err.getvalue()
+    assert err.getvalue().endswith("context:    unknown\n")
 
 
 async def test_a_spawn_that_cannot_start_closes_its_row_failed() -> None:
@@ -335,6 +406,7 @@ async def test_a_foreground_turn_writes_its_log_and_prints_an_envelope(
     assert "status:     completed" in metadata
     assert "platform:   claude" in metadata
     assert f"output:     {log}" in metadata
+    assert "context:    unknown" in metadata
     assert "hello from the agent" not in metadata
     assert answer.lstrip("\n") == "hello from the agent\n"
 

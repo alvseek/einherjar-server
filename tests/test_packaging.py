@@ -60,6 +60,19 @@ def _dependency_names(requirements: list[str]) -> set[str]:
     return names
 
 
+def _assert_client_requirements(requirements: list[str]) -> None:
+    unconditional = [requirement for requirement in requirements if ";" not in requirement]
+    conditional = [requirement.partition(";") for requirement in requirements if ";" in requirement]
+    assert _dependency_names(unconditional) == {"httpx", "keyring"}
+    assert _dependency_names([requirement for requirement, _, _ in conditional]) == {
+        "pillow",
+        "pystray",
+    }
+    assert {marker.strip().replace('"', "'") for _, _, marker in conditional} == {
+        "sys_platform == 'win32'"
+    }
+
+
 def test_the_client_never_imports_the_server() -> None:
     offenders = {
         str(path.relative_to(ROOT)): sorted(roots & {"einherjar"})
@@ -120,7 +133,7 @@ def test_each_distribution_owns_its_import_namespace_and_executable() -> None:
 
 def test_the_client_declares_only_client_dependencies() -> None:
     client = _client_project()["project"]
-    assert _dependency_names(client["dependencies"]) == {"httpx", "keyring"}
+    _assert_client_requirements(client["dependencies"])
 
 
 def test_the_server_declares_no_client_dependency() -> None:
@@ -197,15 +210,12 @@ def _installed(venv: Path, module: str) -> bool:
     return result.returncode == 0
 
 
-def _metadata(wheel: Path) -> tuple[set[str], dict[str, str]]:
+def _metadata(wheel: Path) -> tuple[list[str], dict[str, str]]:
     """The wheel's declared runtime requirements and its console scripts, read from inside it."""
     with zipfile.ZipFile(wheel) as archive:
         metadata_name = next(n for n in archive.namelist() if n.endswith(".dist-info/METADATA"))
-        declared = _dependency_names(
-            email.parser.Parser()
-            .parsestr(archive.read(metadata_name).decode("utf-8"))
-            .get_all("Requires-Dist", [])
-        )
+        metadata = email.parser.Parser().parsestr(archive.read(metadata_name).decode("utf-8"))
+        declared = metadata.get_all("Requires-Dist", [])
         scripts: dict[str, str] = {}
         entry_points = next(
             (n for n in archive.namelist() if n.endswith(".dist-info/entry_points.txt")), None
@@ -232,10 +242,14 @@ def test_both_wheels_install_into_clean_environments(tmp_path: Path) -> None:
 
     client_requires, client_scripts = _metadata(client_wheel)
     server_requires, server_scripts = _metadata(server_wheel)
-    assert client_requires == {"httpx", "keyring"}
+    _assert_client_requirements(client_requires)
+    with zipfile.ZipFile(client_wheel) as archive:
+        assert {"einherjar_cli/tray/running.png", "einherjar_cli/tray/warming.png"}.issubset(
+            archive.namelist()
+        )
     assert client_scripts == {"einherjar": "einherjar_cli.cli:main"}
     assert server_scripts == {"einherjar-server": "einherjar.__main__:main"}
-    assert server_requires == {
+    assert _dependency_names(server_requires) == {
         "fastapi", "fastmcp", "psycopg", "uvicorn", "valaskjalf-workspace-access"
     }
 
@@ -245,6 +259,7 @@ def test_both_wheels_install_into_clean_environments(tmp_path: Path) -> None:
         _run(["uv", "pip", "install", "--python", str(_venv_python(venv)), str(wheel)])
 
     assert _installed(client_env, "einherjar_cli.cli")
+    assert _installed(client_env, "PIL") == (os.name == "nt")
     for server_module in (
         "einherjar", "fastapi", "fastmcp", "psycopg", "uvicorn", "valaskjalf_workspace_access"
     ):

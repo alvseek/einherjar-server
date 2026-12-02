@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import time
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
 
@@ -51,6 +52,7 @@ def no_platform_session(monkeypatch: pytest.MonkeyPatch) -> None:
     six of them. The tests that pin the wiring replace this with their own recorder.
     """
     monkeypatch.setattr("einherjar_cli.cli.create_session", lambda *args, **kwargs: None)
+    monkeypatch.setattr("einherjar_cli.cli.worker_tray_wait", nullcontext)
 
 
 @pytest.fixture(scope="session")

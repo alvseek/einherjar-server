@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 import subprocess
 import threading
 import time
@@ -18,14 +17,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from einherjar_cli.transport.adapters import resolve_command
+from einherjar_cli.transport.adapters import calling_opencode_session, resolve_command
 
 PROMPT = (
     "This is an automated prompt just to keep the prompt cache warm. "
     "Please don't respond to this prompt."
 )
 _MODEL = {"providerID": "openai", "id": "gpt-6.2-sol", "variant": "medium"}
-_REF = re.compile(r"^ses_[A-Za-z0-9_-]+$")
 _INTERVAL = 25 * 60.0
 _LIFETIME = 30 * 60.0
 
@@ -352,10 +350,8 @@ class OpenCodeParent:
 
 
 def discover_parent(stop: threading.Event) -> OpenCodeParent | None:
-    ref = os.environ.get("OPENCODE_SESSION_ID", "")
-    in_opencode = os.environ.get("OPENCODE") == "1" or os.environ.get("AI_AGENT") == "opencode"
-    in_claude = os.environ.get("CLAUDECODE") == "1"
-    if stop.is_set() or not in_opencode or in_claude or not _REF.fullmatch(ref):
+    ref = calling_opencode_session()
+    if stop.is_set() or ref is None:
         return None
     if not _environment_eligible():
         return None

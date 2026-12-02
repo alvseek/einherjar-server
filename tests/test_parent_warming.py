@@ -193,7 +193,7 @@ def test_opt_out_and_worker_exit_do_not_wait_for_a_live_ping(monkeypatch):
     started, release, finished = Event(), Event(), Event()
     cancellation = []
 
-    def in_flight(stop):
+    def in_flight(stop, observer):
         cancellation.append(stop)
         started.set()
         release.wait(5)
@@ -222,3 +222,45 @@ def test_cancelled_before_due_never_sends(tmp_path: Path):
     warming._check_deadline(parent, checkpoint, stop, lambda: 11500)
     assert parent.calls == 0
     assert not checkpoint.exists()
+
+
+def test_tray_observes_the_real_deadline_and_send_boundary(tmp_path, monkeypatch):
+    checkpoint = tmp_path / "attempt.json"
+    parent, stop = Harness(), Event()
+    observed = []
+    assert warming._check_deadline(parent, checkpoint, stop, lambda: 11000, observed.append) == 500
+    assert observed == [warming.WarmingStatus(check_at=11500)]
+
+    def warm(reserve_send):
+        assert not observed[-1].sending
+        assert reserve_send()
+        assert observed[-1].sending
+        return True
+
+    monkeypatch.setattr(parent, "warm", warm)
+    warming._check_deadline(parent, checkpoint, stop, lambda: 11500, observed.append)
+    assert observed[-2:] == [
+        warming.WarmingStatus(sending=True),
+        warming.WarmingStatus(check_at=13000),
+    ]
+
+    parent.activity = None
+    warming._check_deadline(parent, checkpoint, stop, lambda: 12000, observed.append)
+    assert observed[-1] == warming.WarmingStatus()
+
+
+def test_failed_warming_and_unavailable_tray_do_not_change_retry(tmp_path):
+    checkpoint, stop, parent = tmp_path / "attempt.json", Event(), Harness()
+    parent.hit = False
+    observed = []
+
+    def report(status):
+        observed.append(status)
+        raise OSError("tray unavailable")
+
+    assert warming._check_deadline(parent, checkpoint, stop, lambda: 11500, report) == 30
+    assert parent.calls == 1
+    assert warming._read_attempt(checkpoint).outcome == "failed"
+    assert observed == [warming.WarmingStatus(sending=True), warming.WarmingStatus()]
+    warming._check_deadline(parent, checkpoint, stop, lambda: 11501, report)
+    assert parent.calls == 1

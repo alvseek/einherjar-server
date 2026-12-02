@@ -12,6 +12,8 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28.1",
     "keyring>=25",
+    "pillow>=11; sys_platform == 'win32'",
+    "pystray>=0.19.5; sys_platform == 'win32'",
 ]
 
 [project.scripts]

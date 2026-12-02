@@ -22,6 +22,7 @@ class PlatformError(RuntimeError):
 
 
 _UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_OPENCODE_REF = re.compile(r"ses_[A-Za-z0-9_-]+")
 
 
 @dataclass(frozen=True)
@@ -52,6 +53,20 @@ def platform_for_ref(ref: str) -> str | None:
         return "claude"
     if ref.startswith("ses_"):
         return "opencode"
+    return None
+
+
+def is_opencode_session_ref(ref: str) -> bool:
+    """Validate a ref before putting it in an OpenCode API request."""
+    return _OPENCODE_REF.fullmatch(ref) is not None
+
+
+def calling_opencode_session() -> str | None:
+    """Read the calling harness's own ref, independently of worker platform overrides."""
+    ref = os.environ.get("OPENCODE_SESSION_ID", "")
+    in_opencode = os.environ.get("OPENCODE") == "1" or os.environ.get("AI_AGENT") == "opencode"
+    if in_opencode and os.environ.get("CLAUDECODE") != "1" and is_opencode_session_ref(ref):
+        return ref
     return None
 
 
