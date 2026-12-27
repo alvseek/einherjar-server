@@ -41,6 +41,7 @@ once that stored credential expires or is revoked.
 einherjar login                                  # sign this machine in, once
 einherjar ask <agent-or-ref> --prompt "..."      # consult a teammate and wait
 einherjar spawn --prompt "..."                   # start a fresh session, no fleet awakening
+einherjar spawn --worker FILE --prompt "..."     # start a lean Claude Code worker
 einherjar result <session-ref>                   # read historical envelope or reply log
 einherjar sessions [--project P] [--status S]    # list recorded consults
 einherjar wrap-up <session-ref>                  # ask an awakened agent to save its memory
@@ -51,7 +52,7 @@ einherjar install --harness claude
 `ask` takes an agent name — which awakens as that agent — or a session reference,
 which resumes that conversation without an awakening. `spawn` takes no target and no awakening.
 OpenCode references start with `ses_`; Claude Code references are UUIDs. Both forms accept
-`--model` and `--theme`.
+`--model` and `--theme`, and on Claude Code `--effort` and `--worker`.
 
 A session reference can be continued later with `einherjar ask <ref> --prompt "..."`, on the
 machine and platform that own that session history.
@@ -73,6 +74,60 @@ ${env:EINHERJAR_MODEL_DEEPSEEK_V4.1_FLASH} = 'opencode-go/deepseek-v4.1-flash'
 einherjar spawn --model deepseek-v4.1-flash --prompt "..."
 ```
 
+### Worker definitions
+
+`--worker <file>` starts a Claude Code turn with only what one job needs, instead of a full session
+with every tool, connector, setting and project instruction of the machine:
+
+```json
+{
+  "tools": ["Bash", "Read"],
+  "allowedTools": ["Bash(git log *)", "Read(//c/work/reports/**)"],
+  "disallowedTools": ["Bash(ls *)"],
+  "mcpServers": {},
+  "systemPrompt": "You summarise the history of one repository. ...",
+  "model": "claude-sonnet-5-6",
+  "effort": "low"
+}
+```
+
+```sh
+einherjar spawn --worker history.json --prompt "Summarise this week"
+einherjar ask <session-ref> --worker history.json --prompt "And last week?"
+```
+
+The field names and their values are those of Claude Code's Agent SDK:
+
+| Field | Type | Meaning | When left out |
+|---|---|---|---|
+| `tools` | list of names | The built-in tools the worker has; `[]` for none | Required |
+| `allowedTools` | list of permission rules | What it may do, such as `Bash(git log *)`, `Read(//c/work/**)` or `mcp__<server>__<tool>` | Nothing is allowed beyond the two exceptions below |
+| `disallowedTools` | list of permission rules | What it may never do; wins over `allowedTools` | Nothing extra is denied |
+| `mcpServers` | object | Connectors by name, each configured as in `.mcp.json`. Their tools also need a rule in `allowedTools` | No connectors |
+| `systemPrompt` | string | The worker's instructions, replacing Claude Code's own | Claude Code's own |
+| `model` | string | As `--model`, which wins over it | Claude Code's default |
+| `effort` | string | As `--effort`, which wins over it | Claude Code's default |
+
+An unknown field, a wrong type, a blank value or an unreadable file is refused before a session or
+a registry row exists. So is an OpenCode target, or an agent name instead of a session reference.
+
+The user, project and local settings files are not read, nor is any `CLAUDE.md`; settings managed by
+an administrator still apply. Anything no rule allows is refused rather than asked. Claude Code
+makes two exceptions of its own, inside the working directory: `Read` works, and so do shell
+commands it knows to be read-only, such as `ls`, `cat` and `whoami`. Name those in
+`disallowedTools` to refuse them too.
+
+Claude Code applies all this to one turn only, so every later turn must pass the definition again.
+The client records which sessions are workers and refuses to resume or wrap up one without
+`--worker`, naming the file it last ran from. An edited definition takes effect on the next turn,
+except for `systemPrompt`: a session keeps the instructions it started with, so start a new one to
+change them.
+
+The prompt and the instructions can be of any length and hold any character: the client passes them
+through standard input and a temporary file, and starts Claude Code without a command shim.
+
+### Closing a session
+
 `wrap-up` requires an existing session reference, not an agent name. It replays pending
 tracking before running. If recording the end of any turn fails, that terminal update
 is buffered for replay on a later registry call; the turn's own result is still returned.
@@ -86,6 +141,8 @@ Everything below `EINHERJAR_CONFIG_DIR` (default: the platform's per-user config
   hostname, because the hostname changes and can collide.
 - `pending.jsonl` — rows that could not reach the registry, replayed on the next call.
 - `credentials.json` — only when the OS keychain is unavailable.
+- `workers/<session-ref>` — the path of the worker definition a session last ran from. Deleting it
+  lets the session resume as a full one.
 - `turns/<session-ref>.out` — accumulated replies from blocking turns.
 - Historical `.result.md` envelopes and `.json` payloads from old clients are not deleted.
   `result` prefers an old envelope when present; after a blocking resume it may be stale.

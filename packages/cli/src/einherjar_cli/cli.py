@@ -35,11 +35,19 @@ from einherjar_cli.transport.adapters import (
     detect_platform,
     is_opencode_session_ref,
     platform_for_ref,
+    refuse_worker_platform,
     resolve_effort,
     resolve_model,
     run_turn,
 )
 from einherjar_cli.transport.session_context import ContextUsage, read_context_usage
+from einherjar_cli.transport.worker import (
+    WorkerDefinition,
+    WorkerError,
+    load_worker,
+    refuse_plain_resume,
+    remember_worker,
+)
 from einherjar_cli.tray.activity import worker_tray_wait
 
 WRAP_PROMPT = (
@@ -104,6 +112,23 @@ def _turn_prompt(target: Target, domain: str | None, prompt: str, settings: Clie
     if target.mode == "new" and domain is not None:
         return awaken_prompt(domain, prompt, settings)
     return prompt
+
+
+def _worker_for(
+    target: Target, domain: str | None, worker_path: str | None
+) -> WorkerDefinition | None:
+    """The definition this turn runs from, refusing every use that could not keep its limits."""
+    if worker_path is None:
+        if target.platform == "claude" and target.mode == "resume":
+            refuse_plain_resume(target.ref)
+        return None
+    refuse_worker_platform(target.platform)
+    if domain is not None:
+        raise WorkerError(
+            "--worker takes a session ref, not an agent name: start the worker with "
+            "einherjar spawn --worker <file>"
+        )
+    return load_worker(worker_path)
 
 
 def ensure_session(target: Target, title: str) -> None:
@@ -190,6 +215,7 @@ async def ask(
     theme: str = "",
     model: str | None = None,
     effort: str | None = None,
+    worker: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -206,6 +232,7 @@ async def ask(
         theme=theme,
         model=model,
         effort=effort,
+        worker=worker,
         warm_parent=warm_parent,
         settings=settings,
         registry=registry,
@@ -225,6 +252,7 @@ async def _ask(
     theme: str = "",
     model: str | None = None,
     effort: str | None = None,
+    worker: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -237,9 +265,15 @@ async def _ask(
     settings = settings or ClientSettings.load()
     buffer = buffer or PendingBuffer()
     try:
+        definition = _worker_for(target, domain, worker)
+        if definition is not None:
+            model = definition.model if model is None else model
+            effort = definition.effort if effort is None else effort
         resolved_model = resolve_model(target.platform, model)
         resolved_effort = resolve_effort(target.platform, effort)
-    except PlatformError as exc:
+        if definition is not None:
+            remember_worker(target.ref, worker)
+    except (PlatformError, WorkerError) as exc:
         print(str(exc), file=err)
         return 1
 
@@ -264,6 +298,7 @@ async def _ask(
         prompt=text,
         model=resolved_model,
         effort=resolved_effort,
+        worker=definition,
     )
     started = datetime.now(timezone.utc).astimezone()
     try:
@@ -327,6 +362,11 @@ async def wrap_up(
         )
         return 1
     target = Target(platform, "resume", ref)
+    try:
+        _worker_for(target, None, None)
+    except WorkerError as exc:
+        print(str(exc), file=err)
+        return 1
     try:
         await buffer.flush(_sender(registry))
     except Exception as exc:  # noqa: BLE001 - corrupt tracking must not block a valid turn
@@ -458,6 +498,7 @@ async def spawn(
     theme: str = "",
     model: str | None = None,
     effort: str | None = None,
+    worker: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -475,6 +516,7 @@ async def spawn(
         theme=theme,
         model=model,
         effort=effort,
+        worker=worker,
         warm_parent=warm_parent,
         settings=settings,
         registry=registry,
@@ -528,6 +570,9 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p.add_argument(
         "--effort", default=None, help="Claude Code effort level; refused on OpenCode"
     )
+    ask_p.add_argument(
+        "--worker", metavar="FILE", help="resume a Claude Code session from a worker definition"
+    )
     ask_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     spawn_p = sub.add_parser("spawn", help="start a fresh session without fleet awakening")
@@ -536,6 +581,9 @@ def build_parser() -> argparse.ArgumentParser:
     spawn_p.add_argument("--model", default=None)
     spawn_p.add_argument(
         "--effort", default=None, help="Claude Code effort level; refused on OpenCode"
+    )
+    spawn_p.add_argument(
+        "--worker", metavar="FILE", help="start Claude Code from a worker definition (JSON)"
     )
     spawn_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
@@ -609,6 +657,7 @@ async def _main(args: argparse.Namespace) -> int:
                 theme=args.theme,
                 model=args.model,
                 effort=args.effort,
+                worker=args.worker,
                 warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,
@@ -620,6 +669,7 @@ async def _main(args: argparse.Namespace) -> int:
                 theme=args.theme,
                 model=args.model,
                 effort=args.effort,
+                worker=args.worker,
                 warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,

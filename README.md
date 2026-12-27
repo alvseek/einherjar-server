@@ -73,10 +73,14 @@ einherjar spawn --prompt "Review this diff"
 ```
 
 Both `ask` and `spawn` wait and return the session reference, envelope and final reply.
-They support `--model` and `--theme` and share platform selection and registry tracking. Spawned sessions have no
+They support `--model` and `--theme`, plus `--effort` and `--worker` on Claude Code, and share platform selection and registry tracking. Spawned sessions have no
 fleet domain. Skipping awakening does not remove the platform's system instructions,
 project rules, or configured integrations, and does not prevent an agent from loading
 memory if its prompt or other instructions request it.
+
+To start a lean Claude Code worker with only the tools, commands, connectors and instructions one job
+needs, describe it in a JSON file and pass `einherjar spawn --worker <file>`. The
+[client's README](packages/cli/README.md#worker-definitions) documents every field.
 
 For a long or multiline task, put the task in a file and name that file in a short single-line
 prompt — a multiline `--prompt` passed through a Windows command shim can arrive truncated:

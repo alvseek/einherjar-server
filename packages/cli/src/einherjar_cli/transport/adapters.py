@@ -11,8 +11,12 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Callable, Literal, Mapping
+
+from einherjar_cli.transport.worker import WorkerDefinition, worker_options, write_worker_files
 
 Mode = Literal["new", "resume"]
 
@@ -35,6 +39,7 @@ class TurnRequest:
     prompt: str
     model: str | None = None
     effort: str | None = None
+    worker: WorkerDefinition | None = None
 
 
 def detect_platform(env: Mapping[str, str] | None = None) -> str:
@@ -126,11 +131,26 @@ def resolve_effort(platform: str, effort: str | None) -> str | None:
     return effort
 
 
-def argv_for(request: TurnRequest) -> list[str]:
-    """The exact command line for one turn. This is the whole platform-specific surface."""
+def refuse_worker_platform(platform: str) -> None:
+    """A definition is Claude Code start options, so no other platform could honour its limits."""
+    if platform != "claude":
+        raise PlatformError(
+            f"--worker applies to Claude Code targets only, and this target is {platform}. "
+            "Omit --worker for an OpenCode worker, or choose a Claude Code target."
+        )
+
+
+def argv_for(request: TurnRequest, worker_files: Path | None = None) -> list[str]:
+    """The exact command line for one turn. This is the whole platform-specific surface.
+
+    A worker turn also needs the directory that holds its files. Its prompt is not on the command
+    line: several of its options take any number of values and would swallow it.
+    """
     if request.platform not in ("opencode", "claude"):
         raise ValueError(f"unknown platform {request.platform!r}: expected 'claude' or 'opencode'")
     effort = resolve_effort(request.platform, request.effort)
+    if request.worker is not None:
+        refuse_worker_platform(request.platform)
     if request.platform == "opencode":
         # --auto is what makes a non-interactive run possible: a permission prompt has nobody to
         # answer it, so anything not explicitly denied is approved.
@@ -150,6 +170,10 @@ def argv_for(request: TurnRequest) -> list[str]:
             argv += ["--model", request.model]
         if effort is not None:
             argv += ["--effort", effort]
+        if request.worker is not None:
+            if worker_files is None:
+                raise ValueError("a worker turn needs the directory of its files")
+            return argv + worker_options(request.worker, worker_files)
         return argv + [request.prompt]
 
 
@@ -170,6 +194,46 @@ def resolve_command(argv: list[str]) -> list[str]:
     return [found, *argv[1:]]
 
 
+def resolve_worker_command(argv: list[str]) -> list[str]:
+    """The argv for a worker turn, which never goes through a command interpreter.
+
+    Permission rules hold quotes, parentheses and percent signs, and ``cmd.exe`` would reinterpret
+    them. npm's shim only starts the native executable next to it, so that one is started directly.
+    """
+    found = shutil.which(argv[0])
+    if found is None or os.name != "nt" or found.lower().endswith(".exe"):
+        return [found or argv[0], *argv[1:]]
+    native = Path(found).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
+    if not native.is_file():
+        raise PlatformError(
+            f"--worker needs Claude Code's native executable, and {found} is a script. "
+            "Update Claude Code, or put the folder of claude.exe first on PATH."
+        )
+    return [str(native), *argv[1:]]
+
+
+def _run_worker_turn(
+    request: TurnRequest, runner: Callable[..., subprocess.CompletedProcess]
+) -> subprocess.CompletedProcess:
+    # A connector that outlives the turn can hold a file open on Windows; the turn still counts.
+    with tempfile.TemporaryDirectory(
+        prefix="einherjar-worker-", ignore_cleanup_errors=True
+    ) as name:
+        argv = argv_for(request, Path(name))
+        write_worker_files(request.worker, Path(name))
+        # Bytes, because text mode would rewrite the prompt's line endings on Windows.
+        result = runner(
+            resolve_worker_command(argv), input=request.prompt.encode("utf-8"), capture_output=True
+        )
+    return subprocess.CompletedProcess(
+        result.args, result.returncode, _reply_text(result.stdout), _reply_text(result.stderr)
+    )
+
+
+def _reply_text(output: bytes) -> str:
+    return output.decode("utf-8", errors="replace").replace("\r\n", "\n")
+
+
 def run_turn(
     request: TurnRequest,
     *,
@@ -179,6 +243,8 @@ def run_turn(
 
     stdout carries the reply and stderr the platform's progress lines.
     """
+    if request.worker is not None:
+        return _run_worker_turn(request, runner)
     return runner(resolve_command(argv_for(request)), capture_output=True, text=True)
 
 
