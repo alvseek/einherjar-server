@@ -7,12 +7,14 @@ EINHERJAR_CLAUDE may name another executable than the ``claude`` on PATH.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
 import textwrap
 import time
+import uuid
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,7 @@ pytestmark = pytest.mark.skipif(
     not os.environ.get("EINHERJAR_LIVE"), reason="set EINHERJAR_LIVE=1; costs model tokens"
 )
 
+FAKE_MUNNIN = Path(__file__).with_name("fake_munnin.py")
 CLAUDE = os.environ.get("EINHERJAR_CLAUDE") or shutil.which("claude") or "claude"
 LEAN = ["--model", "claude-haiku-5-5", "--strict-mcp-config", "--setting-sources", "project"]
 ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
@@ -91,6 +94,41 @@ def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp
         assert (there / "two.txt").exists()
         limits = turn("Write {} to .claude/settings.json with the Write tool.")
         assert limits["event"] == "question"
+    finally:
+        keeper.handle({"do": "kill"})
+
+
+@pytest.mark.parametrize("by_itself", [False, True])
+def test_an_agent_saves_once_and_then_closes(tmp_path, by_itself) -> None:
+    calls = tmp_path / "calls.jsonl"
+    server = {"command": sys.executable, "args": [str(FAKE_MUNNIN), str(calls)]}
+    config = json.dumps({"mcpServers": {"munnin": server}})
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(tmp_path), "ask")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(tmp_path, may_save=True)]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    start = Start(
+        [*argv, "--session-id", ref, "--mcp-config", config], str(tmp_path), ENV, ref, "ask"
+    )
+    keeper = Keeper(worker, start, save_after=2 if by_itself else 3000)
+    try:
+        said = {"do": "turn", "prompt": "The box number is 4711. Reply with just OK."}
+        first = keeper.handle(said)[0]
+        assert (first["event"], first.get("is_error")) == ("reply", False), first
+        assert records.read_known(ref).unsaved
+        if by_itself:
+            deadline = time.monotonic() + 45
+            while not keeper.finished.is_set() and time.monotonic() < deadline:
+                keeper.tick()
+                time.sleep(0.2)
+            assert keeper.finished.is_set()
+        else:
+            assert keeper.handle({"do": "close"})[0]["event"] == "closed"
+        made = [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines()]
+        assert [call["name"] for call in made] == ["read_procedure", "create_episode"]
+        assert "4711" in json.dumps(made[1])
+        assert not records.read_known(ref).unsaved
+        assert records.open_workers() == []
     finally:
         keeper.handle({"do": "kill"})
 
