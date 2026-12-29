@@ -12,6 +12,7 @@ from dataclasses import asdict
 
 from einherjar_cli.keeper import link, records
 from einherjar_cli.keeper.service import Start
+from einherjar_cli.parent_warming import _take_lock
 from einherjar_cli.state.paths import config_dir
 
 _START_SECONDS = 30
@@ -31,6 +32,23 @@ _CALLER_ONLY = {
     "CLAUDE_PID",
 }
 KIND_VARIABLE = "EINHERJAR_WORKER"
+
+
+SHARED_TAKEN = "the shared worker is open already"
+_shared_lock = None
+
+
+def claim_shared() -> bool:
+    """Become the one shared worker of this machine, for as long as this process lives."""
+    global _shared_lock
+    path = records.open_dir() / "shared.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open("a+b")
+    if not _take_lock(handle):
+        handle.close()
+        return False
+    _shared_lock = handle
+    return True
 
 
 class KeeperError(RuntimeError):

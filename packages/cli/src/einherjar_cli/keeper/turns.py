@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
 from einherjar_cli.keeper import launch, link, records
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.service import Start
 from einherjar_cli.transport.adapters import TurnRequest, open_argv, resolve_worker_command
-from einherjar_cli.transport.worker import write_worker_files
+from einherjar_cli.transport.worker import definition_of, write_worker_files
 
 
 class WorkerTurn(subprocess.CompletedProcess):
@@ -61,6 +62,48 @@ def _message(request: TurnRequest) -> dict:
     }
 
 
+class SharedBusy(RuntimeError):
+    """The one shared worker has something to do."""
+
+
+def _refuse_busy(text: str) -> SharedBusy:
+    return SharedBusy(f"{text}. There is only one shared worker; use `einherjar spawn` instead.")
+
+
+def ready_shared(
+    folder: Path, *, model: str | None, effort: str | None, definition: str | None
+) -> str | None:
+    """Make the shared worker ready for a new task.
+
+    Returns its new session, or ``None`` when one has to be opened: there is none, or the open one
+    is in another folder, runs with other options, or was allowed more than it started with.
+    """
+    worker = next((each for each in records.open_workers() if each.kind == "shared"), None)
+    if worker is None:
+        return None
+    if worker.state != "waiting":
+        doing = "waits for an answer" if worker.state == "asking" else "is working"
+        raise _refuse_busy(f"the shared worker {doing}: {worker.task or 'no title'}")
+    known = records.read_known(worker.session_ref)
+    is_same = (
+        not worker.has_extra
+        and Path(worker.folder) == folder
+        and known is not None
+        and (known.model, known.effort) == (model, effort)
+        and definition_of(worker.session_ref) == definition
+    )
+    turn = ask_keeper(worker, do="new_session" if is_same else "close")
+    if turn.event == "busy":
+        raise _refuse_busy(turn.answer["text"])
+    if turn.event == "reply":
+        return turn.session_ref
+    # Closed, or it ended by itself. Its lock is free once its process has gone.
+    deadline = time.monotonic() + 10
+    while records.process_birth(worker.pid) == worker.birth and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return None
+
+
 def run_worker_turn(request: TurnRequest) -> WorkerTurn:
     worker = records.find_open(request.session_ref)
     if (
@@ -81,5 +124,10 @@ def run_worker_turn(request: TurnRequest) -> WorkerTurn:
     with tempfile.TemporaryDirectory(
         prefix="einherjar-worker-", ignore_cleanup_errors=True
     ) as files:
-        keeper, key = launch.open_worker(_start(request, Path(files), known))
+        try:
+            keeper, key = launch.open_worker(_start(request, Path(files), known))
+        except launch.KeeperError as exc:
+            if str(exc) == launch.SHARED_TAKEN:
+                raise _refuse_busy(str(exc)) from exc
+            raise
         return WorkerTurn(link.call(keeper, key, _message(request)))

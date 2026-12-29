@@ -21,7 +21,7 @@ from typing import Callable, TextIO
 from einherjar_cli.auth.login import login as run_login
 from einherjar_cli.auth.tokens import TokenStore
 from einherjar_cli.keeper import commands, records
-from einherjar_cli.keeper.turns import WorkerTurn
+from einherjar_cli.keeper.turns import SharedBusy, WorkerTurn, ready_shared
 from einherjar_cli.parent_warming import warm_parent_during_wait
 from einherjar_cli.registry.client import RegistryClient, RegistryError
 from einherjar_cli.settings import ClientSettings
@@ -134,6 +134,13 @@ def _worker_for(
             "einherjar spawn --worker <file>"
         )
     return load_worker(worker_path)
+
+
+def _kind_of(known: records.KnownWorker | None, domain: str | None) -> str:
+    if known is None:
+        return "spawn" if domain is None else "ask"
+    # A task that the shared worker has put away goes on in a worker of its own.
+    return "spawn" if known.kind == "shared" else known.kind
 
 
 def ensure_session(target: Target, title: str) -> None:
@@ -302,6 +309,7 @@ async def _ask(
     worker: str | None = None,
     folder: str | None = None,
     interrupt: bool = False,
+    kind: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -351,7 +359,7 @@ async def _ask(
         effort=resolved_effort,
         worker=definition,
         folder=folder,
-        kind=known.kind if known else ("ask" if domain is not None else "spawn"),
+        kind=kind or _kind_of(known, domain),
         task=theme,
         interrupt=interrupt,
     )
@@ -617,6 +625,50 @@ async def spawn(
     return await _ask(target, None, runner=runner, **options)
 
 
+async def shared_worker(
+    *,
+    prompt: str,
+    theme: str = "",
+    model: str | None = None,
+    effort: str | None = None,
+    worker: str | None = None,
+    folder: str | None = None,
+    err: TextIO = sys.stderr,
+    **options,
+) -> int:
+    """Give a task to this machine's one shared worker, in a session of its own."""
+    place = Path(folder or os.getcwd()).resolve()
+    try:
+        definition = load_worker(worker) if worker is not None else None
+        if definition is not None:
+            model = definition.model if model is None else model
+            effort = definition.effort if effort is None else effort
+        ref = await asyncio.to_thread(
+            ready_shared,
+            place,
+            model=resolve_model("claude", model),
+            effort=resolve_effort("claude", effort),
+            definition=str(Path(worker).resolve()) if worker is not None else None,
+        )
+    except (PlatformError, WorkerError, SharedBusy) as exc:
+        print(str(exc), file=err)
+        return 1
+    target = Target("claude", "resume", ref) if ref else Target("claude", "new", str(uuid.uuid4()))
+    return await _ask(
+        target,
+        None,
+        prompt=prompt,
+        theme=theme,
+        model=model,
+        effort=effort,
+        worker=worker,
+        folder=str(place),
+        kind="shared",
+        err=err,
+        **options,
+    )
+
+
 async def answer(
     ref: str,
     args: argparse.Namespace,
@@ -708,6 +760,17 @@ def build_parser() -> argparse.ArgumentParser:
     spawn_p.add_argument("--folder", help="the folder to work in; the current one when left out")
     spawn_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
+    shared_p = sub.add_parser(
+        "shared-worker", help="give a quick task to the one shared worker; refused while it works"
+    )
+    shared_p.add_argument("--claude", action="store_true", help="on Claude Code, the default")
+    shared_p.add_argument("--prompt", required=True)
+    shared_p.add_argument("--theme", default="")
+    shared_p.add_argument("--model", default=None)
+    shared_p.add_argument("--effort", default=None)
+    shared_p.add_argument("--worker", metavar="FILE", help="a worker definition (JSON)")
+    shared_p.add_argument("--folder", help="the folder to work in; the current one when left out")
+
     result_p = sub.add_parser("result", help="read a turn's envelope or its whole log")
     result_p.add_argument("ref")
     result_p.add_argument(
@@ -786,6 +849,17 @@ async def _main(args: argparse.Namespace) -> int:
                 worker=args.worker,
                 folder=args.folder,
                 warm_parent=args.warm_parent,
+                settings=settings,
+                registry=registry,
+            )
+        if args.command == "shared-worker":
+            return await shared_worker(
+                prompt=args.prompt,
+                theme=args.theme,
+                model=args.model,
+                effort=args.effort,
+                worker=args.worker,
+                folder=args.folder,
                 settings=settings,
                 registry=registry,
             )

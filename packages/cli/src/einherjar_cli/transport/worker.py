@@ -163,16 +163,23 @@ def remember_worker(ref: str, path_text: str) -> None:
         raise WorkerError(f"cannot record the worker session at {record}: {exc}") from exc
 
 
+def definition_of(ref: str) -> str | None:
+    """The definition that this session runs from, when it runs from one."""
+    record = _record(ref)
+    if not record.is_file():
+        return None
+    return record.read_text(encoding="utf-8", errors="replace").strip()
+
+
 def refuse_plain_resume(ref: str) -> None:
     """Refuse to resume a worker without its definition.
 
     Claude Code applies start options to one process only, so a resume without them silently
     becomes a full session with every tool, connector and permission of this machine.
     """
-    record = _record(ref)
-    if not record.is_file():
+    definition = definition_of(ref)
+    if definition is None:
         return
-    definition = record.read_text(encoding="utf-8", errors="replace").strip()
     raise WorkerError(
         f"session {ref} runs from a worker definition, and resuming it without one would make it "
         f'a full session. Use: einherjar ask {ref} --worker "{definition}" --prompt "..."'

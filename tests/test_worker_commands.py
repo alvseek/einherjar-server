@@ -14,7 +14,7 @@ import pytest_asyncio
 from test_cli import SETTINGS, FakeRegistry
 
 from einherjar_cli import cli
-from einherjar_cli.cli import answer, ask, build_parser, spawn, wrap_up
+from einherjar_cli.cli import answer, ask, build_parser, shared_worker, spawn, wrap_up
 from einherjar_cli.keeper import commands, link, records
 from einherjar_cli.state.pending import PendingBuffer
 
@@ -42,6 +42,9 @@ class Shell:
 
     async def ask(self, target: str, prompt: str, **options) -> Shell:
         return await self._run(ask, target, prompt=prompt, settings=SETTINGS, **options)
+
+    async def shared(self, prompt: str, **options) -> Shell:
+        return await self._run(shared_worker, prompt=prompt, settings=SETTINGS, **options)
 
     async def wrap_up(self, ref: str) -> Shell:
         return await self._run(wrap_up, ref, settings=SETTINGS)
@@ -195,6 +198,61 @@ async def test_an_opencode_worker_has_neither_folder_nor_interrupt(shell: Shell)
     for option in ({"folder": "."}, {"interrupt": True}):
         assert (await shell.ask("ses_abc", "hello", **option)).code == 1
         assert "--folder and --interrupt" in shell.err
+
+
+async def test_the_shared_worker_starts_each_task_afresh_in_the_same_claude(shell: Shell) -> None:
+    await shell.shared("remember", theme="first")
+    first, opened = shell.ref, records.find_open(shell.ref)
+    assert opened.kind == "shared"
+    await shell.ask(first, "heard")
+    assert json.loads(shell.reply) == ["remember", "heard"]
+    await shell.shared("heard", theme="second")
+    assert json.loads(shell.reply) == ["heard"]
+    second = records.find_open(shell.ref)
+    assert (second.pid, second.session_ref != first) == (opened.pid, True)
+    assert [row["session_ref"] for row in shell.registry.created][-1] == second.session_ref
+    # The first task was put away. It goes on in a Claude of its own.
+    await shell.ask(first, "args")
+    args = json.loads(shell.reply)
+    assert args[args.index("--resume") + 1] == first
+    assert len(records.open_workers()) == 2
+
+
+async def test_a_busy_shared_worker_refuses(shell: Shell, tmp_path: Path) -> None:
+    await shell.shared("hello")
+    ref, other = shell.ref, Shell(tmp_path)
+    job = asyncio.create_task(other.ask(ref, "long job", theme="count files"))
+    await working(ref)
+    await shell.shared("hello")
+    assert shell.code == 1
+    assert "count files" in shell.err and "einherjar spawn" in shell.err
+    await shell.do("stop", ref)
+    await job
+
+
+async def test_two_shared_tasks_at_once_open_only_one(shell: Shell, tmp_path: Path) -> None:
+    shells = [shell, Shell(tmp_path)]
+    await asyncio.gather(*(each.shared("hello") for each in shells))
+    assert sorted(each.code for each in shells) == [0, 1]
+    assert len(records.open_workers()) == 1
+
+
+@pytest.mark.parametrize("change", ["folder", "model", "extra"])
+async def test_the_shared_worker_opens_anew_when_it_must(
+    shell: Shell, tmp_path: Path, change: str
+) -> None:
+    (tmp_path / "other").mkdir()
+    await shell.shared("ask" if change == "extra" else "hello")
+    first = records.open_workers()[0]
+    if change == "extra":
+        await shell.do("allow", first.session_ref)
+        assert records.open_workers()[0].has_extra
+    options = {"folder": {"folder": str(tmp_path / "other")}, "model": {"model": "opus"}}
+    await shell.shared("hello", **options.get(change, {}))
+    (second,) = records.open_workers()
+    assert second.pid != first.pid
+    assert not second.has_extra
+    assert Path(second.folder).name == ("other" if change == "folder" else tmp_path.name)
 
 
 class SilentRegistry(FakeRegistry):

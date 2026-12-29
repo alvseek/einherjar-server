@@ -214,7 +214,9 @@ def test_what_claude_says_unasked_is_kept_for_the_next_caller(keep) -> None:
 def test_a_new_session_forgets_and_has_a_new_reference(keep) -> None:
     keeper = keep("shared")
     turn(keeper, "remember")
-    answer = turn(keeper, "heard", new_session=True, task="second")
+    fresh = do(keeper, "new_session")["session_ref"]
+    answer = turn(keeper, "heard", task="second")
+    assert answer["session_ref"] == fresh
     assert json.loads(answer["text"]) == ["heard"]
     assert answer["session_ref"] != REF
     assert records.find_open(REF) is None

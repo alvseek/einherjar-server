@@ -16,7 +16,7 @@ def main(keeper_id: str, folder: str) -> None:
     os.environ["EINHERJAR_CONFIG_DIR"] = folder
 
     from einherjar_cli.keeper import link, records
-    from einherjar_cli.keeper.launch import key_file
+    from einherjar_cli.keeper.launch import SHARED_TAKEN, claim_shared, key_file
     from einherjar_cli.keeper.service import Keeper, Start, run_clock
 
     key = key_file(keeper_id).read_text(encoding="ascii")
@@ -34,6 +34,8 @@ def main(keeper_id: str, folder: str) -> None:
             if keeper is not None:
                 return {"event": "refused", "text": "open already"}, lambda: None
             start = Start(**request["start"])
+            if start.kind == "shared" and not claim_shared():
+                return {"event": "refused", "text": SHARED_TAKEN}, lambda: None
             pid = os.getpid()
             worker = records.OpenWorker(
                 keeper=keeper_id,

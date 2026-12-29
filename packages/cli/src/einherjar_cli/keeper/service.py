@@ -103,13 +103,26 @@ class Keeper:
                     return self._busy()
                 self._interrupt()
             earlier, self._undelivered = self._undelivered, None
-            if request.get("new_session"):
-                self._begin("a new session")
-                self._await(lambda: self._claude.send("/clear"))
             answer = self._work(request["prompt"], request.get("task") or self.worker.task)
         if earlier and answer["event"] in ("reply", "question"):
             answer = {**answer, "earlier": earlier.get("text", "")}
         return answer
+
+    def _on_new_session(self, request: dict) -> dict:
+        """Put the conversation away and start an empty one in the same Claude."""
+        with self._changed:
+            if self._end is not None:
+                return self._ended_answer()
+            if self._is_busy:
+                return self._busy()
+            self._undelivered = None
+            before = self.worker.session_ref
+            self._set(state="working")
+            answer = self._await(lambda: self._claude.send("/clear"))
+            if answer["event"] == "reply" and self.worker.session_ref == before:
+                return {"event": "refused", "text": "Claude did not start a new session"}
+            self._set(task="")
+            return answer
 
     def _on_answer(self, request: dict) -> dict:
         with self._changed:
