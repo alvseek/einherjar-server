@@ -114,11 +114,12 @@ def _explorer_command(executable: Path, args: list[str], root: Path) -> list[str
     return [str(powershell), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]
 
 
-def _launch(root: Path) -> bool:
+def launch_hidden(module: str, args: list[str], root: Path) -> bool:
+    """Start one of this package's modules as a background program that outlives its caller."""
     executable = Path(sys.executable).with_name("pythonw.exe")
     if not executable.is_file():
         return False
-    arguments = ["-I", "-m", "einherjar_cli.tray", str(root)]
+    arguments = ["-I", "-m", module, *args]
     if _in_job():
         # A directly spawned child can die with the invoking tool's Windows job.
         command = _explorer_command(executable, arguments, root)
@@ -153,5 +154,7 @@ def ensure_helper(root: Path) -> None:
             age = now - float(attempted.read_text(encoding="ascii"))
         except (OSError, ValueError):
             age = -1.0
-        if not 0 <= age < _LAUNCH_RETRY_SECONDS and _launch(root):
+        if not 0 <= age < _LAUNCH_RETRY_SECONDS and launch_hidden(
+            "einherjar_cli.tray", [str(root)], root
+        ):
             attempted.write_text(str(now), encoding="ascii")

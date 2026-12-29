@@ -1,0 +1,156 @@
+"""What is known on this machine about its workers.
+
+``open/<keeper id>.json`` exists while a worker is open; only its keeper writes it. The tray, the
+listing and every command read it. ``known/<session ref>.json`` outlives the worker, so that the
+next message can open it the same way.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from contextlib import suppress
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+
+from einherjar_cli.state.paths import config_dir
+
+#: How a worker was started. Only an ``ask`` worker is an agent that may save memories.
+KINDS = ("ask", "spawn", "shared")
+
+
+@dataclass(frozen=True)
+class OpenWorker:
+    keeper: str
+    pid: int
+    birth: int
+    key: str
+    session_ref: str
+    folder: str
+    kind: str
+    task: str = ""
+    #: ``working``, ``waiting``, ``asking`` or ``closing``.
+    state: str = "waiting"
+    #: What it asks, for a person: ``text`` and ``reason``.
+    question: dict | None = None
+    #: The agent brought this question to the user.
+    with_user: bool = False
+    unsaved: bool = False
+    #: It was allowed more than it started with.
+    has_extra: bool = False
+    last_work: float = 0.0
+
+
+@dataclass(frozen=True)
+class KnownWorker:
+    session_ref: str
+    folder: str
+    kind: str
+    task: str = ""
+    unsaved: bool = False
+    model: str | None = None
+    effort: str | None = None
+    last_work: float = 0.0
+
+
+def open_dir() -> Path:
+    return config_dir() / "open"
+
+
+def _known(ref: str) -> Path:
+    return config_dir() / "known" / f"{ref.lower()}.json"
+
+
+def replace(path: Path, body: dict) -> None:
+    """Replace a file in one step. Windows refuses that while a reader holds the old one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    if os.name != "nt":
+        pending.chmod(0o600)
+    for attempt in range(1, 11):
+        try:
+            pending.replace(path)
+            return
+        except PermissionError:
+            if attempt == 10:
+                raise
+            time.sleep(0.02 * attempt)
+
+
+def remove(path: Path) -> None:
+    for _ in range(10):
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+
+
+def process_birth(pid: int) -> int | None:
+    """When a running process started, which tells it from a later one with the same number."""
+    if sys.platform == "win32":
+        from einherjar_cli.tray.windows import process_birth as windows_birth
+
+        return windows_birth(pid)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass
+    with suppress(OSError, IndexError, ValueError):
+        # The name in parentheses can hold spaces; the start time is field 22.
+        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
+    return 1
+
+
+def _load(path: Path, shape: type):
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+        names = {field.name for field in fields(shape)}
+        return shape(**{name: value for name, value in body.items() if name in names})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+
+
+def write_open(worker: OpenWorker) -> None:
+    replace(open_dir() / f"{worker.keeper}.json", asdict(worker))
+
+
+def remove_open(keeper: str) -> None:
+    remove(open_dir() / f"{keeper}.json")
+
+
+def open_workers() -> list[OpenWorker]:
+    """The open workers, the latest first. The file of a keeper that died is removed."""
+    found = []
+    for path in open_dir().glob("*.json"):
+        worker = _load(path, OpenWorker)
+        if worker is None:
+            continue
+        if process_birth(worker.pid) != worker.birth:
+            remove(path)
+            continue
+        found.append(worker)
+    return sorted(found, key=lambda worker: worker.last_work, reverse=True)
+
+
+def find_open(ref: str) -> OpenWorker | None:
+    return next((w for w in open_workers() if w.session_ref.lower() == ref.lower()), None)
+
+
+def write_known(worker: KnownWorker) -> None:
+    replace(_known(worker.session_ref), asdict(worker))
+
+
+def read_known(ref: str) -> KnownWorker | None:
+    return _load(_known(ref), KnownWorker)
+
+
+def known_workers() -> list[KnownWorker]:
+    paths = (config_dir() / "known").glob("*.json")
+    found = [worker for path in paths if (worker := _load(path, KnownWorker)) is not None]
+    return sorted(found, key=lambda worker: worker.last_work, reverse=True)
