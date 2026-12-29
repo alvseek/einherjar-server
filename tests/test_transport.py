@@ -53,7 +53,8 @@ def test_the_limits_of_an_ordinary_worker(kind: str, may_save: bool, tmp_path: P
     rules = json.loads(limits[limits.index("--settings") + 1])["permissions"]["ask"]
     for rule in ("Bash(git push *)", "PowerShell(git push *)", "Bash(git * push *)", "Bash(rm *)"):
         assert rule in rules
-    allowed = limits[limits.index("--allowedTools") + 1].split(",") if may_save else []
+    allowed = limits[limits.index("--allowedTools") + 1].split(",")
+    assert "mcp__munnin__awaken" in allowed
     assert ("mcp__munnin__create_episode" in allowed) == may_save
     assert not [tool for tool in allowed if "delete" in tool or "archive" in tool]
 

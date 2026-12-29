@@ -65,6 +65,15 @@ INSTRUCTION = (
     "something is refused, do not look for another way to do it; go on without it and say so."
 )
 
+#: What awakening as an agent takes. It only reads.
+AWAKENING_TOOLS = (
+    "mcp__munnin__awaken",
+    "mcp__munnin__get_memory",
+    "mcp__munnin__read_procedure",
+    "mcp__hermod__awaken_coder",
+    "mcp__hermod__read_procedure",
+)
+
 #: What saving memories takes. Deleting, archiving and account tools are not here.
 MEMORY_TOOLS = tuple(
     f"mcp__munnin__{name}"
@@ -121,6 +130,5 @@ def limit_options(folder: Path, *, may_save: bool) -> list[str]:
         "--append-system-prompt",
         INSTRUCTION,
     ]
-    if may_save:
-        options += ["--allowedTools", ",".join(MEMORY_TOOLS)]
-    return options
+    tools = AWAKENING_TOOLS + (MEMORY_TOOLS if may_save else ())
+    return [*options, "--allowedTools", ",".join(dict.fromkeys(tools))]

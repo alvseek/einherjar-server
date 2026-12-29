@@ -94,6 +94,9 @@ def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp
         assert (there / "two.txt").exists()
         limits = turn("Write {} to .claude/settings.json with the Write tool.")
         assert limits["event"] == "question"
+        instead = {"do": "turn", "prompt": "Never mind. Reply with just HELLO.", "interrupt": True}
+        assert "HELLO" in keeper.handle(instead)[0]["text"]
+        assert keeper.worker.state == "waiting"
     finally:
         keeper.handle({"do": "kill"})
 

@@ -424,7 +424,25 @@ def test_a_keeper_opens_works_and_leaves(tmp_path) -> None:
     finally:
         assert link.call(keeper, key, {"do": "close", "save": False})["event"] == "closed"
     until(lambda: not _is_running(worker.pid))
-    assert list(records.open_dir().glob("*")) == []
+    assert [path.name for path in records.open_dir().glob("*")] == ["opening.lock"]
+
+
+def test_one_session_is_never_open_twice(tmp_path) -> None:
+    results = []
+
+    def open_one() -> None:
+        try:
+            results.append(launch.open_worker(start_of(tmp_path)))
+        except launch.KeeperError as exc:
+            results.append(str(exc))
+
+    threads = [threading.Thread(target=open_one) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert results.count(launch.OPEN_ALREADY) == 2
+    assert len(records.open_workers()) == 1
 
 
 def test_a_claude_that_cannot_start_is_reported(tmp_path) -> None:

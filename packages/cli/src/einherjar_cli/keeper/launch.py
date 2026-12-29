@@ -8,6 +8,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 
 from einherjar_cli.keeper import link, records
@@ -34,6 +36,7 @@ _CALLER_ONLY = {
 KIND_VARIABLE = "EINHERJAR_WORKER"
 
 
+OPEN_ALREADY = "another command has just opened this worker; send the message again"
 SHARED_TAKEN = "the shared worker is open already"
 _shared_lock = None
 
@@ -49,6 +52,20 @@ def claim_shared() -> bool:
         return False
     _shared_lock = handle
     return True
+
+
+@contextmanager
+def opening() -> Iterator[None]:
+    """One keeper at a time looks whether its session is open and puts its own file there."""
+    path = records.open_dir() / "opening.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + _START_SECONDS
+    with path.open("a+b") as handle:
+        while not _take_lock(handle):
+            if time.monotonic() > deadline:
+                raise KeeperError("another worker has been opening for too long")
+            time.sleep(0.02)
+        yield
 
 
 class KeeperError(RuntimeError):

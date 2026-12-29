@@ -16,7 +16,8 @@ def main(keeper_id: str, folder: str) -> None:
     os.environ["EINHERJAR_CONFIG_DIR"] = folder
 
     from einherjar_cli.keeper import link, records
-    from einherjar_cli.keeper.launch import SHARED_TAKEN, claim_shared, key_file
+    from einherjar_cli.keeper.launch import OPEN_ALREADY, SHARED_TAKEN, claim_shared, key_file
+    from einherjar_cli.keeper.launch import opening as launching
     from einherjar_cli.keeper.service import Keeper, Start, run_clock
     from einherjar_cli.tray.activity import show_icon
 
@@ -49,7 +50,10 @@ def main(keeper_id: str, folder: str) -> None:
                 task=start.task,
             )
             try:
-                keeper = Keeper(worker, start)
+                with launching():
+                    if records.find_open(start.session_ref) is not None:
+                        return {"event": "refused", "text": OPEN_ALREADY}, lambda: None
+                    keeper = Keeper(worker, start)
             except OSError as exc:
                 records.remove_open(keeper_id)
                 os_error = {"event": "refused", "text": f"Claude could not start: {exc}"}
