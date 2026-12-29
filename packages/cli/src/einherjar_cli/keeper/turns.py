@@ -48,6 +48,9 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         model=request.model,
         effort=request.effort,
         unsaved=known.unsaved if known else False,
+        unwrapped=known.unwrapped if known else False,
+        opened=known.opened if known else 0.0,
+        is_limited=request.worker is not None,
     )
 
 

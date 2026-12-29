@@ -44,9 +44,13 @@ def add_parsers(sub) -> None:
     read_p = sub.add_parser("read", help="open a worker's conversation as a page to read")
     read_p.add_argument("ref")
 
-    close_p = sub.add_parser("close-worker", help="save an agent's memory and close its worker")
+    close_p = sub.add_parser(
+        "close-worker", help="let an agent save, commit and push its own work, then close it"
+    )
     close_p.add_argument("ref")
-    close_p.add_argument("--no-save", action="store_true", help="close without saving")
+    close_p.add_argument(
+        "--no-save", action="store_true", help="close without saving, committing or pushing"
+    )
 
 
 def describe(ref: str, turn: WorkerTurn) -> str:
@@ -92,6 +96,7 @@ def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | No
                 )
                 return 1
             print("closed already", file=out)
+            _print_left(known.left, out)
             return 0
         print(f"no open worker has the session ref {args.ref}", file=err)
         return 1
@@ -107,6 +112,9 @@ def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | No
         return 0
     if turn.event == "closed":
         print("closed, not saved" if turn.answer.get("unsaved") else "closed", file=out)
+        _print_left(turn.answer.get("left"), out)
+        if turn.answer.get("report"):
+            print(turn.answer["report"], file=out)
         return 0
     if turn.event == "question":
         print(describe(args.ref, turn), file=out)
@@ -115,8 +123,16 @@ def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | No
     if turn.event == "not_saved":
         print(f"it stays open, because it saved nothing: {turn.answer['text']}", file=err)
         return 1
+    if turn.event == "not_pushed":
+        print(f"it stays open, because its work is not all pushed: {turn.answer['text']}", file=err)
+        return 1
     print(turn.answer.get("text", turn.event), file=err)
     return 1
+
+
+def _print_left(left: str | None, out: TextIO) -> None:
+    if left:
+        print(f"left in its folder, by whomever: {left}", file=out)
 
 
 def _read(ref: str, out: TextIO, err: TextIO) -> int:
@@ -173,6 +189,7 @@ def _list(as_json: bool, out: TextIO) -> int:
             "saved": not worker.unsaved if worker.kind == "ask" else None,
             "idle_minutes": round((now - worker.last_work) / 60),
             "question": getattr(worker, "question", None),
+            "left": worker.left or None,
         }
         for worker in [*opened, *closed]
     ]
@@ -190,4 +207,6 @@ def _list(as_json: bool, out: TextIO) -> int:
         )
         if row["question"]:
             print(f"    asks: {row['question']['text']}", file=out)
+        if row["left"]:
+            print(f"    left in its folder: {row['left']}", file=out)
     return 0

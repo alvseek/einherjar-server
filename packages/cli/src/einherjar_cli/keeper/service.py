@@ -7,6 +7,7 @@ numbered, and whoever waits gets the first one after the moment they began to wa
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -16,6 +17,7 @@ from dataclasses import dataclass, replace
 from einherjar_cli.keeper import records
 from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, Question, Reply
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
+from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
 
 SAVE_AFTER = 55 * 60
 CLOSE_AFTER = 60 * 60
@@ -29,6 +31,22 @@ WRAP_PROMPT = (
     "Wrap up now, because this session is about to be closed: read Munnin's `wrap-up` procedure "
     'with mcp__munnin__read_procedure(name="wrap-up") and follow it without asking anything. Save '
     "memory only. Do not commit, push or change any file."
+)
+#: What a worker does when somebody closes it. Closing it approves the push of its own work.
+PROJECT_PROMPT = (
+    "Wrap up now, because the user is closing this session. Closing it approves that you commit "
+    "and push your own work, and nothing else. Read Hermod's `project-wrap-up` procedure with "
+    'mcp__hermod__read_procedure(name="project-wrap-up", argument="agent") and follow it in the '
+    "mode `agent`, without asking anything.\n"
+    "- Commit only files that you changed yourself. Leave every other changed file as it is, also "
+    "one you are not sure about, and name it in your report.\n"
+    '- Push with `git -C "<full path of the repository>" push <remote> <current branch>`, as a '
+    "command of its own. Any other push goes to the user as a question. No force, no tags, no "
+    "deploy, no release.\n"
+    "- When a push fails, do not pull, merge, rebase or try another way. Report it.\n"
+    "- Begin your last reply with `Wrap-up complete`, or with `WRAP-UP INCOMPLETE` when anything "
+    "of your own is not saved, committed or pushed.\n"
+    "The repositories in your folder:\n"
 )
 NOBODY = "Nobody is here to answer. Go on without it, and save what you can."
 
@@ -46,6 +64,22 @@ class Start:
     model: str | None = None
     effort: str | None = None
     unsaved: bool = False
+    unwrapped: bool = False
+    #: When this session was first opened. 0: now.
+    opened: float = 0.0
+    #: It runs from a definition, whose limits allow no wrap-up of a project.
+    is_limited: bool = False
+
+
+@dataclass(frozen=True)
+class Wrap:
+    """A wrap-up that runs."""
+
+    since: float
+    #: Nobody waits for it: the hour has passed.
+    is_alone: bool = False
+    #: Where it may push. ``None``: it saves memory only.
+    repositories: Repositories | None = None
 
 
 def _nothing() -> None:
@@ -73,11 +107,19 @@ class Keeper:
         self._undelivered: dict | None = None
         self._question: Question | None = None
         self._reply: Reply | None = None
-        self._wrapping_since: float | None = None
+        self._wrap: Wrap | None = None
+        #: How the wrap-up of the project ended, until somebody has looked at it.
+        self._report: Reply | None = None
         self._has_tried_to_save = False
         self._end: str | None = None
         self.finished = threading.Event()
-        self.worker = replace(worker, unsaved=start.unsaved, last_work=now())
+        self.worker = replace(
+            worker,
+            unsaved=start.unsaved,
+            unwrapped=start.unwrapped,
+            opened=start.opened or now(),
+            last_work=now(),
+        )
         self._publish()
         self._claude = open_claude(start.argv, cwd=start.folder, env=start.env, listener=self)
 
@@ -168,27 +210,30 @@ class Keeper:
         with self._changed:
             if self._is_busy:
                 return self._busy()
-            return self._wrap()
+            return self._save()
 
     def _on_close(self, request: dict) -> dict:
         with self._changed:
             if self._is_busy:
                 return self._busy()
-            if request.get("save", True) and self.worker.unsaved:
-                answer = self._wrap()
+            report = ""
+            if request.get("save", True):
+                answer = self._wrap_up()
                 if answer["event"] != "saved":
                     return answer
+                report = answer["text"]
             self._shut("closed")
-            return {"event": "closed", "unsaved": self.worker.unsaved}
+            return self._closed_answer(report)
 
     def _on_kill(self, request: dict) -> dict:
         with self._changed:
             self._set(state="closing")
             self._end = "killed"
             self._claude.kill()
+            self._look_what_is_left()
             self._add({"event": "ended", "text": "this worker was stopped by the user"})
             self._leave()
-            return {"event": "closed", "unsaved": self.worker.unsaved}
+            return self._closed_answer()
 
     # --- one turn -------------------------------------------------------------------------
 
@@ -198,6 +243,7 @@ class Keeper:
 
     def _begin(self, task: str | None = None) -> None:
         self._has_tried_to_save = False
+        self._report = None
         changes = {} if task is None else {"task": task}
         self._set(state="working", **changes)
 
@@ -223,10 +269,51 @@ class Keeper:
         # Claude ignores an interrupt that comes before it has begun, so it is repeated.
         return self._await(self._claude.interrupt, again_after=_INTERRUPT_AGAIN)
 
-    def _wrap(self) -> dict:
-        self._wrapping_since = self._now()
+    def _send_wrap(self, prompt: str, **how) -> dict:
+        self._wrap = Wrap(self._now(), **how)
         self._set(state="working")
-        answer = self._await(lambda: self._claude.send(WRAP_PROMPT))
+        return self._await(lambda: self._claude.send(prompt))
+
+    def _wrap_up(self) -> dict:
+        """What a worker owes before somebody closes it."""
+        if self.worker.kind != "ask":
+            return {"event": "saved", "text": ""}
+        repositories = None if self._start.is_limited else self._repositories()
+        if repositories is None or not repositories.roots:
+            return self._save() if self.worker.unsaved else {"event": "saved", "text": ""}
+        if not self.worker.unsaved and not self.worker.unwrapped:
+            return {"event": "saved", "text": ""}
+        # It is there already when the wrap-up had a question, which ended the first try to close.
+        if self._report is None:
+            named = "".join(f"- {root.as_posix()}\n" for root in repositories.roots)
+            answer = self._send_wrap(PROJECT_PROMPT + named, repositories=repositories)
+            if answer["event"] != "reply":
+                return answer
+        report, self._report = self._report, None
+        if self.worker.unsaved:
+            return {"event": "not_saved", "text": report.text}
+        problem = self._problem_of(report, repositories)
+        if problem:
+            return {"event": "not_pushed", "text": f"{problem}\n\n{report.text}"}
+        self._set(unwrapped=False)
+        return {"event": "saved", "text": report.text}
+
+    def _problem_of(self, report: Reply, repositories: Repositories) -> str:
+        """Its word is not enough: a commit that no remote has counts, whatever it says."""
+        unpushed = repositories.unpushed(self.worker.opened)
+        if unpushed:
+            return unpushed
+        words = re.findall(r"wrap-up (complete|incomplete)", report.text or "", re.IGNORECASE)
+        if report.is_error or not words or "incomplete" in map(str.lower, words):
+            return "the worker does not report its wrap-up as complete"
+        return ""
+
+    def _repositories(self) -> Repositories:
+        return Repositories(self.worker.folder, self._start.env)
+
+    def _save(self, is_alone: bool = False) -> dict:
+        """Memory only."""
+        answer = self._send_wrap(WRAP_PROMPT, is_alone=is_alone)
         if answer["event"] != "reply":
             return answer
         if self.worker.unsaved:
@@ -251,14 +338,17 @@ class Keeper:
             changes: dict = {"state": "waiting", "question": None, "with_user": False}
             if reply.session_ref:
                 changes["session_ref"] = reply.session_ref
-            if self._wrapping_since is None:
+            wrap, self._wrap = self._wrap, None
+            if wrap is None:
                 changes["last_work"] = self._now()
                 # Only an agent has a memory that its work could be missing from.
                 is_new = self.worker.kind == "ask" and not reply.is_error
                 changes["unsaved"] = self.worker.unsaved or is_new
+                changes["unwrapped"] = self.worker.unwrapped or is_new
             elif not reply.is_error and EPISODE_WRITES.intersection(reply.done):
                 changes["unsaved"] = False
-            self._wrapping_since = None
+            if wrap is not None and wrap.repositories is not None and not reply.was_interrupted:
+                self._report = reply
             self._set(**changes)
             if reply.was_interrupted:
                 self._add({"event": "interrupted", "text": "this worker was interrupted"})
@@ -270,8 +360,15 @@ class Keeper:
             with suppress(ClaudeClosed):
                 self._claude.allow(question)
             return
+        wrap = self._wrap
+        if wrap is not None and wrap.repositories is not None and question.tool in SHELL_TOOLS:
+            if wrap.repositories.is_own_push(str(question.input.get("command", ""))):
+                with suppress(ClaudeClosed):
+                    # For this one push: nothing that Claude offers to remember goes back.
+                    self._claude.allow(replace(question, offers=()))
+                return
         with self._changed:
-            if self._wrapping_since is not None and self._has_tried_to_save:
+            if self._wrap is not None and self._wrap.is_alone:
                 with suppress(ClaudeClosed):
                     self._claude.deny(question, NOBODY)
                 return
@@ -301,8 +398,8 @@ class Keeper:
         with self._changed:
             if self._end is not None:
                 return
-            if self._wrapping_since is not None and self._has_tried_to_save:
-                if self._now() - self._wrapping_since > self._wrap_limit:
+            if self._wrap is not None and self._wrap.is_alone:
+                if self._now() - self._wrap.since > self._wrap_limit:
                     self._shut("closed")
                 return
             if self.worker.state != "waiting":
@@ -321,7 +418,7 @@ class Keeper:
             if self._is_busy or self._end is not None:
                 return
             try:
-                answer = self._wrap()
+                answer = self._save(is_alone=True)
             except ClaudeClosed:
                 return
             if answer["event"] == "saved":
@@ -333,8 +430,19 @@ class Keeper:
         self._end = why
         self._set(state="closing")
         self._claude.close()
+        self._look_what_is_left()
         self._add({"event": "ended", "text": f"this worker was {why}"})
         self._leave()
+
+    def _look_what_is_left(self) -> None:
+        """Kept with the session, so that files left behind are seen after it has closed."""
+        if self.worker.kind == "ask":
+            self._set(left=self._repositories().left())
+
+    def _closed_answer(self, report: str = "") -> dict:
+        more = {"left": self.worker.left, "report": report}
+        told = {name: text for name, text in more.items() if text}
+        return {"event": "closed", "unsaved": self.worker.unsaved, **told}
 
     def _leave(self) -> None:
         records.remove_open(self.worker.keeper)
@@ -386,6 +494,9 @@ class Keeper:
                     model=start.model,
                     effort=start.effort,
                     last_work=worker.last_work,
+                    opened=worker.opened,
+                    unwrapped=worker.unwrapped,
+                    left=worker.left,
                 )
             )
 

@@ -48,7 +48,7 @@ einherjar allow <ref> | deny <ref> "<reason>"    # answer a worker's question an
 einherjar stop <ref> | --all                     # interrupt; the worker stays open
 einherjar wait <ref>                             # wait for what an open worker says next
 einherjar read <ref>                             # open a worker's conversation as a page
-einherjar close-worker <ref> [--no-save]         # save an agent's memory, then close
+einherjar close-worker <ref> [--no-save]         # an agent commits, pushes and saves, then closes
 einherjar result <session-ref>                   # read historical envelope or reply log
 einherjar sessions [--project P] [--status S]    # list recorded consults
 einherjar wrap-up <session-ref>                  # let an awakened agent save its memory
@@ -99,12 +99,22 @@ finishes its turn first.)
   `{"askFirst": ["git push *", "make deploy"]}`. It is read when the worker is opened.
 - **Busy.** A second message is refused while it works, unless `--interrupt` gives it the new
   instruction instead.
-- **Closing.** After 55 minutes without work, a worker started with `ask` saves its memory with
-  Munnin's `wrap-up`, and closes; the others close after an hour. A worker with an open question
-  stays. `close-worker` does the same at any time.
+- **Closing it yourself.** `close-worker`, and Close in the tray, let a worker started with `ask`
+  finish first: with Hermod's `project-wrap-up` in the mode `agent` it commits and pushes the files
+  it changed itself and saves its memory. Closing approves exactly that push: the current branch of
+  the repository its folder is in, or of a submodule inside, unforced. Any other push, a deploy or a
+  deletion still asks. It stays open and says why when its memory is not saved, when it reports
+  something as incomplete, or when a commit made since it was first opened is on no remote. Outside
+  a Git repository, and with a worker definition, it saves memory only. The others just close.
+- **Closing by itself.** After 55 minutes without work, a worker started with `ask` saves its memory
+  with Munnin's `wrap-up`, and closes; the others close after an hour. Nothing is committed or
+  pushed. A worker with an open question stays.
+- **What is left.** When an `ask` worker closes, however it ends, the client looks for uncommitted
+  files and unpushed commits in its folder. `close-worker` and `workers` name them, whoever made
+  them. Repositories that are neither around the folder nor submodules are not looked at.
 - **Tray (Windows).** One icon for all workers: grey while they wait, blue while one works, yellow
   with cache warming, pink when one needs an answer. The shared worker has one in purple. The menu
-  reads, closes and force quits. An empty file named `no-tray` in the config directory hides them.
+  reads, closes and force quits; Force quit saves and pushes nothing. An empty file named `no-tray` in the config directory hides them.
 
 The worker finds its kind, `ask`, `spawn` or `shared`, in the variable `EINHERJAR_WORKER`, so that
 hooks and mods can tell whether it may save memories.
@@ -168,7 +178,7 @@ through standard input and a temporary file, and starts Claude Code without a co
 
 ### Saving an agent's memory
 
-`wrap-up` leaves the worker open. It requires an existing session reference, not an agent name. It replays pending
+`wrap-up` saves memory only and leaves the worker open. It requires an existing session reference, not an agent name. It replays pending
 tracking before running. If recording the end of any turn fails, that terminal update
 is buffered for replay on a later registry call; the turn's own result is still returned.
 

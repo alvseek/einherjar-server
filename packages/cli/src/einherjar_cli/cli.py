@@ -781,7 +781,7 @@ def build_parser() -> argparse.ArgumentParser:
     context_p = sub.add_parser("context", help="read the latest measured OpenCode context")
     context_p.add_argument("ref", nargs="?", help="session ref; defaults to this OpenCode session")
 
-    wrap_p = sub.add_parser("wrap-up", help="let a teammate save its memory")
+    wrap_p = sub.add_parser("wrap-up", help="let a teammate save its memory; no commit or push")
     wrap_p.add_argument("ref")
 
     commands.add_parsers(sub)

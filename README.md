@@ -97,7 +97,8 @@ machine and platform.
 
 `einherjar sessions` lists recorded turns. A successful process exit marks a turn
 `completed`; it does not prove memory was saved. For an awakened fleet agent, request
-memory saving explicitly with `einherjar wrap-up <session-ref>`.
+memory saving explicitly with `einherjar wrap-up <session-ref>`, or close it with
+`einherjar close-worker <session-ref>`: it then also commits and pushes its own work.
 
 For parallel work, follow `/delegate-agent`: run blocking `ask` or `spawn` in the invoking
 platform's background task that delivers a completion notification to the invoking session.

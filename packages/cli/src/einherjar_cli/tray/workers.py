@@ -77,7 +77,7 @@ def view_shared(workers: list[OpenWorker]) -> View | None:
 
 
 def close(worker: OpenWorker, say: Callable[[str], None]) -> None:
-    """Save and close, and say so when it did not work. This can take a minute."""
+    """Wrap up and close, and say what did not work or was left. This can take minutes."""
     try:
         answer = link.call(worker.keeper, worker.key, {"do": "close"})
     except link.NotReachable as exc:
@@ -85,6 +85,9 @@ def close(worker: OpenWorker, say: Callable[[str], None]) -> None:
         return
     if answer["event"] not in ("closed", "ended"):
         say(f"{label(worker)}. It stays open: {_short(answer.get('text', ''), 150)}")
+    elif answer.get("left"):
+        name = _short(worker.task or "A worker", 40)
+        say(f"{name} was closed. Left in its folder: {_short(answer['left'], 150)}")
 
 
 def force_quit(worker: OpenWorker) -> None:

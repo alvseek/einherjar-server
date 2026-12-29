@@ -2,6 +2,8 @@
 
 import json
 import os
+import shlex
+import subprocess
 import sys
 import threading
 import uuid
@@ -50,7 +52,7 @@ def use(tool, failed=False):
     )
 
 
-def ask(request_id, offers=None, tool="Write", path="/elsewhere/a.txt", **why):
+def ask(request_id, offers=None, tool="Write", path="/elsewhere/a.txt", command=None, **why):
     why = why or {"decision_reason": "Path is outside allowed working directories"}
     say(
         type="control_request",
@@ -58,7 +60,7 @@ def ask(request_id, offers=None, tool="Write", path="/elsewhere/a.txt", **why):
         request={
             "subtype": "can_use_tool",
             "tool_name": tool,
-            "input": {"file_path": path},
+            "input": {"command": command} if command else {"file_path": path},
             "permission_suggestions": offers,
             **why,
         },
@@ -99,6 +101,19 @@ def turn(text):
         for tool in rest.split():
             use(tool.removeprefix("!"), failed=tool.startswith("!"))
         return finish("used")
+    if word == "wrap":
+        # wrap <json: the shell commands to ask for and run, the tools to use, the last words>
+        wrap = json.loads(rest)
+        for command in wrap.get("run", ()):
+            rule = {"source": "flagSettings", "tool_name": "Bash"}
+            decision = ask(uuid.uuid4().hex, tool="Bash", command=command, matched_ask_rule=rule)
+            if decision is None:
+                return finish(None, "error_during_execution")
+            if decision["behavior"] == "allow":
+                subprocess.run(shlex.split(command), stdin=subprocess.DEVNULL, capture_output=True)
+        for tool in wrap.get("use", ()):
+            use(tool)
+        return finish(wrap["say"])
     if word == "env":
         return finish(os.environ.get(rest, "(not set)"))
     if word == "where":

@@ -95,6 +95,23 @@ MEMORY_TOOLS = tuple(
 )
 
 
+#: What wrapping up a project takes on top: its notes and its map. Moving entries is not here.
+PROJECT_TOOLS = tuple(
+    f"mcp__hermod__{name}"
+    for name in (
+        "read_resource",
+        "list_agent_context",
+        "list_shared_context",
+        "search_context",
+        "grep_context",
+        "create_agent_context_entry",
+        "create_shared_context_entry",
+        "read_map",
+        "update_map",
+    )
+)
+
+
 class LimitsError(RuntimeError):
     """The project's own list cannot be used."""
 
@@ -130,5 +147,5 @@ def limit_options(folder: Path, *, may_save: bool) -> list[str]:
         "--append-system-prompt",
         INSTRUCTION,
     ]
-    tools = AWAKENING_TOOLS + (MEMORY_TOOLS if may_save else ())
+    tools = AWAKENING_TOOLS + (MEMORY_TOOLS + PROJECT_TOOLS if may_save else ())
     return [*options, "--allowedTools", ",".join(dict.fromkeys(tools))]

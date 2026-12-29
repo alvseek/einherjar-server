@@ -18,6 +18,8 @@ import uuid
 from pathlib import Path
 
 import pytest
+from git_repositories import ENV as GIT_ENV
+from git_repositories import commit, git, make, on_remote
 from test_open_claude import REF, Heard, _is_running
 
 from einherjar_cli.keeper import records
@@ -132,6 +134,49 @@ def test_an_agent_saves_once_and_then_closes(tmp_path, by_itself) -> None:
         assert "4711" in json.dumps(made[1])
         assert not records.read_known(ref).unsaved
         assert records.open_workers() == []
+    finally:
+        keeper.handle({"do": "kill"})
+
+
+@pytest.mark.parametrize("is_refused", [False, True])
+def test_closing_an_agent_pushes_its_own_work_only(tmp_path, is_refused) -> None:
+    app, calls = make(tmp_path, "app"), tmp_path / "calls.jsonl"
+    if is_refused:
+        # A commit that only the remote has.
+        other = tmp_path / "other"
+        git(tmp_path, "clone", "-q", str(tmp_path / "app.git"), str(other))
+        commit(other, "theirs.txt")
+        git(other, "push", "-q")
+    before = on_remote(tmp_path, "app")
+    (app / "of-the-user.txt").write_text("x", encoding="utf-8")
+    server = {"command": sys.executable, "args": [str(FAKE_MUNNIN), str(calls)]}
+    config = json.dumps({"mcpServers": {"munnin": server, "hermod": server}})
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(app), "ask")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(app, may_save=True)]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    env = {**ENV, **{name: value for name, value in GIT_ENV.items() if name.startswith("GIT_")}}
+    start = Start([*argv, "--session-id", ref, "--mcp-config", config], str(app), env, ref, "ask")
+    keeper = Keeper(worker, start)
+    try:
+        said = "Write the word a to work.txt with the Write tool. Then reply with just OK."
+        assert keeper.handle({"do": "turn", "prompt": said})[0]["event"] == "reply"
+        # The rule still holds: outside the wrap-up the same push is a question.
+        push = f'Run exactly this Bash command: git -C "{app.as_posix()}" push origin main'
+        assert keeper.handle({"do": "turn", "prompt": push})[0]["event"] == "question"
+        assert keeper.handle({"do": "answer", "allow": False})[0]["event"] == "reply"
+        answer = keeper.handle({"do": "close"})[0]
+        print(answer)
+        tracked = git(app, "ls-files").splitlines()
+        assert ("work.txt" in tracked, "of-the-user.txt" in tracked) == (True, False)
+        if is_refused:
+            assert answer["event"] == "not_pushed"
+            assert on_remote(tmp_path, "app") == before
+            assert records.find_open(ref) is not None
+        else:
+            assert answer["event"] == "closed"
+            assert answer["left"] == "app: 1 changed file"
+            assert on_remote(tmp_path, "app") == git(app, "rev-parse", "HEAD") != before
     finally:
         keeper.handle({"do": "kill"})
 

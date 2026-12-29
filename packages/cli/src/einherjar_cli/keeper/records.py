@@ -41,6 +41,12 @@ class OpenWorker:
     #: It was allowed more than it started with.
     has_extra: bool = False
     last_work: float = 0.0
+    #: When its session was first opened.
+    opened: float = 0.0
+    #: An agent has worked since its project was last wrapped up: committed and pushed.
+    unwrapped: bool = False
+    #: What was not committed or pushed in its folder when it closed, whoever made it.
+    left: str = ""
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,12 @@ class KnownWorker:
     model: str | None = None
     effort: str | None = None
     last_work: float = 0.0
+    #: When its session was first opened.
+    opened: float = 0.0
+    #: An agent has worked since its project was last wrapped up: committed and pushed.
+    unwrapped: bool = False
+    #: What was not committed or pushed in its folder when it closed, whoever made it.
+    left: str = ""
 
 
 def open_dir() -> Path:

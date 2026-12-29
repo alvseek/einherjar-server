@@ -63,7 +63,7 @@ def _menu(icon):
         icon.notify(text, "Einherjar")
 
     def run(act, *args):
-        # The icon answers nothing while a menu action runs, and closing can take a minute.
+        # The icon answers nothing while a menu action runs, and closing can take minutes.
         return lambda: threading.Thread(target=act, args=args, daemon=True).start()
 
     def read(worker) -> None:
@@ -77,6 +77,11 @@ def _menu(icon):
     def each(act, workers) -> None:
         for worker in workers:
             threading.Thread(target=act, args=(worker,), daemon=True).start()
+
+    def close_all(workers) -> None:
+        # One after the other: two that commit in one repository would lock each other out.
+        for worker in workers:
+            close(worker, say)
 
     workers = getattr(icon, "workers", ())
     for worker in workers:
@@ -92,9 +97,7 @@ def _menu(icon):
     if len(workers) > 1:
         yield Menu.SEPARATOR
         if waiting:
-            yield MenuItem(
-                "Close all waiting", run(each, lambda worker: close(worker, say), waiting)
-            )
+            yield MenuItem("Close all waiting", run(close_all, waiting))
         yield MenuItem("Force quit all", run(each, force_quit, workers))
 
 
