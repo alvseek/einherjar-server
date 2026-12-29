@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from pathlib import Path
 
@@ -74,3 +75,19 @@ def test_replace_with_nothing_removes_the_file(tmp_path: Path) -> None:
     buffer.append({"n": 1})
     buffer.replace([])
     assert not path.exists()
+
+
+async def test_rows_sent_before_the_time_is_up_are_not_sent_again(tmp_path: Path) -> None:
+    buffer = PendingBuffer(tmp_path / "pending.jsonl")
+    for number in range(4):
+        buffer.append({"n": number})
+
+    async def send(record: dict) -> None:
+        if record["n"] == 1:
+            raise RuntimeError("refused")
+        if record["n"] == 2:
+            await asyncio.sleep(60)
+
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(buffer.flush(send), 0.1)
+    assert buffer.read() == [{"n": 1}, {"n": 2}, {"n": 3}]

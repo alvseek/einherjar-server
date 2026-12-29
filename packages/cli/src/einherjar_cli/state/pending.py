@@ -70,19 +70,22 @@ class PendingBuffer:
         """
         records = self.read()
         remaining: list[dict] = []
-        sent = 0
-        for record in records:
-            try:
-                result = send(record)
-                if inspect.isawaitable(result):
-                    await result
-                sent += 1
-            except Exception:  # noqa: BLE001 - a failed send is buffered, not fatal
-                remaining.append(record)
-
-        # A second process may have appended while we were sending. Re-read and keep the tail;
-        # rewriting from the first read would silently drop it.
-        current = self.read()
-        arrived_meanwhile = current[len(records) :]
-        self.replace(remaining + arrived_meanwhile)
-        return sent
+        tried = 0
+        try:
+            for record in records:
+                try:
+                    result = send(record)
+                    if inspect.isawaitable(result):
+                        await result
+                except Exception:  # noqa: BLE001 - a failed send is buffered, not fatal
+                    remaining.append(record)
+                tried += 1
+        finally:
+            # Also when the caller's time is up: what was sent must not be sent again and again,
+            # or a slow registry would never get past the first rows.
+            remaining += records[tried:]
+            # A second process may have appended while we were sending. Re-read and keep the tail;
+            # rewriting from the first read would silently drop it.
+            current = self.read()
+            self.replace(remaining + current[len(records) :])
+        return len(records) - len(remaining)
