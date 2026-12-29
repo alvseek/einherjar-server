@@ -255,6 +255,27 @@ async def test_the_shared_worker_opens_anew_when_it_must(
     assert Path(second.folder).name == ("other" if change == "folder" else tmp_path.name)
 
 
+async def test_a_conversation_as_a_page(shell: Shell, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    opened = []
+    monkeypatch.setattr(commands.webbrowser, "open", opened.append)
+    assert (await shell.do("read", "abc")).code == 1
+    (tmp_path / "projects" / "x").mkdir(parents=True)
+    tool = {"type": "tool_use", "name": "Read", "input": {"file_path": "a.txt"}}
+    rows = [
+        {"type": "user", "message": {"content": "Is 1 < 2? →"}},
+        {"type": "assistant", "message": {"content": [tool, {"type": "text", "text": "Yes."}]}},
+        {"type": "user", "isMeta": True, "message": {"content": "hidden"}},
+    ]
+    text = "\n".join(map(json.dumps, rows)) + '\n{"type": "assi'
+    (tmp_path / "projects" / "x" / "abc.jsonl").write_text(text, encoding="utf-8")
+    await shell.do("read", "abc")
+    page = Path(shell.out.strip()).read_text(encoding="utf-8")
+    assert "Is 1 &lt; 2? →" in page and "Yes." in page and "a.txt" in page
+    assert "hidden" not in page
+    assert opened == [Path(shell.out.strip()).as_uri()]
+
+
 class SilentRegistry(FakeRegistry):
     async def create_session(self, payload: dict) -> dict:
         await asyncio.sleep(60)

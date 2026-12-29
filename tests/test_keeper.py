@@ -28,11 +28,6 @@ class Clock:
         return self.time
 
 
-@pytest.fixture(autouse=True)
-def own_config(tmp_path, monkeypatch):
-    monkeypatch.setenv("EINHERJAR_CONFIG_DIR", str(tmp_path / "config"))
-
-
 def start_of(folder, kind: str = "ask", **more) -> Start:
     argv = [sys.executable, str(FAKE), "--session-id", REF]
     return Start(

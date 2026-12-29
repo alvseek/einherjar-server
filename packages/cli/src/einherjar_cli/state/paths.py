@@ -17,6 +17,11 @@ def config_dir() -> Path:
     override = os.getenv("EINHERJAR_CONFIG_DIR", "").strip()
     if override:
         return Path(override)
+    return default_config_dir()
+
+
+def default_config_dir() -> Path:
+    """Where the directory is when nothing overrides it."""
     if sys.platform == "win32":
         base = os.getenv("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(base) / "einherjar"

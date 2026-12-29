@@ -18,6 +18,7 @@ def main(keeper_id: str, folder: str) -> None:
     from einherjar_cli.keeper import link, records
     from einherjar_cli.keeper.launch import SHARED_TAKEN, claim_shared, key_file
     from einherjar_cli.keeper.service import Keeper, Start, run_clock
+    from einherjar_cli.tray.activity import show_icon
 
     key = key_file(keeper_id).read_text(encoding="ascii")
     opened = threading.Event()
@@ -61,7 +62,8 @@ def main(keeper_id: str, folder: str) -> None:
     threading.Thread(target=server.serve, daemon=True).start()
     if not opened.wait(_OPEN_SECONDS):
         return
-    run_clock(keeper)
+    icon = "shared" if keeper.worker.kind == "shared" else "workers"
+    run_clock(keeper, lambda: show_icon(icon))
     server.finish()
 
 

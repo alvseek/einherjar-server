@@ -13,6 +13,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from einherjar_cli.parent_warming import _take_lock
+from einherjar_cli.state.paths import config_dir
 
 _HELPER_LOCK = "helper.lock"
 _LAUNCH_RETRY_SECONDS = 4
@@ -136,7 +137,7 @@ def launch_hidden(module: str, args: list[str], root: Path) -> bool:
     return True
 
 
-def ensure_helper(root: Path) -> None:
+def ensure_helper(root: Path, icon: str = "workers") -> None:
     if not shell_available():
         return
     with _file_lock(root / "launch.lock") as launcher:
@@ -155,6 +156,6 @@ def ensure_helper(root: Path) -> None:
         except (OSError, ValueError):
             age = -1.0
         if not 0 <= age < _LAUNCH_RETRY_SECONDS and launch_hidden(
-            "einherjar_cli.tray", [str(root)], root
+            "einherjar_cli.tray", [str(root), icon, str(config_dir())], root
         ):
             attempted.write_text(str(now), encoding="ascii")

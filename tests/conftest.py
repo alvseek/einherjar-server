@@ -35,8 +35,12 @@ CONTENT_ROOT = Path(
 def no_real_claude(isolated_config: None, monkeypatch: pytest.MonkeyPatch):
     """A worker opened by a test is the stand-in, and none is left open after the test."""
     from einherjar_cli.keeper import link, records, turns
+    from einherjar_cli.state.paths import config_dir
 
     fake = [sys.executable, str(Path(__file__).with_name("fake_claude.py"))]
+    # Nor does a keeper put an icon on the desktop.
+    config_dir().mkdir(parents=True, exist_ok=True)
+    (config_dir() / "no-tray").touch()
     monkeypatch.setattr(turns, "resolve_worker_command", lambda argv: [*fake, *argv[1:]])
     yield
     for worker in records.open_workers():
@@ -67,7 +71,7 @@ def no_platform_session(monkeypatch: pytest.MonkeyPatch) -> None:
     six of them. The tests that pin the wiring replace this with their own recorder.
     """
     monkeypatch.setattr("einherjar_cli.cli.create_session", lambda *args, **kwargs: None)
-    monkeypatch.setattr("einherjar_cli.cli.worker_tray_wait", nullcontext)
+    monkeypatch.setattr("einherjar_cli.cli.worker_tray_wait", lambda *given: nullcontext())
 
 
 @pytest.fixture(scope="session")

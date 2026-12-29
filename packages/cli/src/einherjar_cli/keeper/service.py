@@ -390,6 +390,9 @@ class Keeper:
             )
 
 
-def run_clock(keeper: Keeper) -> None:
+def run_clock(keeper: Keeper, show: Callable[[], None] = _nothing) -> None:
+    """``show`` keeps the tray icon there, which may have been ended by the user."""
+    show()
     while not keeper.finished.wait(_TICK):
         keeper.tick()
+        show()

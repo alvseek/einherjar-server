@@ -393,7 +393,8 @@ async def _run(
     started = datetime.now(timezone.utc).astimezone()
     try:
         await asyncio.to_thread(ensure_session, target, title)
-        with worker_tray_wait() as report, warm_parent_during_wait(warm_parent, report):
+        has_keeper = target.platform == "claude"
+        with worker_tray_wait(has_keeper) as report, warm_parent_during_wait(warm_parent, report):
             result = await asyncio.to_thread(turn)
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
         await tracking.close("failed", str(exc))

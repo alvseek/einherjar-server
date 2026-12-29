@@ -16,7 +16,7 @@ from math import ceil
 from pathlib import Path
 
 from einherjar_cli.parent_warming import WarmingStatus
-from einherjar_cli.state.paths import config_dir
+from einherjar_cli.state.paths import config_dir, default_config_dir
 from einherjar_cli.tray.windows import desktop_session, ensure_helper, process_birth
 
 _POLL_SECONDS = 0.5
@@ -29,17 +29,13 @@ class TrayStatus:
     check_at: float | None = None
     sending: bool = False
 
-    def tooltip(self, now: float) -> str:
-        workers = "worker" if self.workers == 1 else "workers"
-        text = f"Einherjar: {self.workers} {workers} running"
-        if self.sending:
-            return f"{text} · Sending warming request"
-        if self.check_at is None:
-            return text
+    def warming_text(self, now: float) -> str:
+        if self.sending or self.check_at is None:
+            return "Sending warming request"
         minutes = ceil((self.check_at - now) / 60)
         if minutes <= 0:
-            return f"{text} · Next warming check due now"
-        return f"{text} · Next warming check in {minutes} min"
+            return "Next warming check due now"
+        return f"Next warming check in {minutes} min"
 
     @property
     def warming(self) -> bool:
@@ -66,11 +62,12 @@ def read_activity(root: Path, birth: Callable[[int], int | None] = process_birth
             continue  # The wait ended while we were reading the directory.
         except (OSError, UnicodeError):
             text = ""
-        workers += 1
         try:
             status = json.loads(text)
         except ValueError:
-            continue
+            status = None
+        # A wait for a worker with a keeper is not counted: the keeper's own file is.
+        workers += not (isinstance(status, dict) and status.get("has_keeper") is True)
         if isinstance(status, dict):
             sending |= status.get("sending") is True
             check_at = status.get("check_at")
@@ -79,13 +76,27 @@ def read_activity(root: Path, birth: Callable[[int], int | None] = process_birth
     return TrayStatus(workers, min(deadlines, default=None), sending)
 
 
-def _status_root(session: int) -> Path:
-    if os.getenv("EINHERJAR_CONFIG_DIR", "").strip():
+def _status_root(session: int, icon: str = "workers") -> Path:
+    # A keeper and an icon get the folder by name, also when it is the usual one.
+    if config_dir() != default_config_dir():
         base = config_dir()
     else:
         local_app_data = os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
         base = Path(local_app_data) / "einherjar"
-    return (base / "tray" / str(session)).resolve()
+    root = base / "tray" / str(session)
+    return (root if icon == "workers" else root / icon).resolve()
+
+
+def show_icon(icon: str) -> None:
+    """Start the program that shows an icon, ``workers`` or ``shared``, unless it runs."""
+    if sys.platform != "win32" or (config_dir() / "no-tray").exists():
+        return
+    with suppress(OSError, RuntimeError):
+        session = desktop_session()
+        if session is not None:
+            root = _status_root(session, icon)
+            root.mkdir(parents=True, exist_ok=True)
+            ensure_helper(root, icon)
 
 
 def _discard(record: Path) -> None:
@@ -102,7 +113,8 @@ def _discard(record: Path) -> None:
 
 
 class _Publisher:
-    def __init__(self) -> None:
+    def __init__(self, has_keeper: bool = False) -> None:
+        self.has_keeper = has_keeper
         self.stopped = threading.Event()
         self.changed = threading.Event()
         self.status = WarmingStatus()
@@ -122,7 +134,8 @@ class _Publisher:
             session = desktop_session()
             pid = os.getpid()
             birth = process_birth(pid)
-            if session is None or birth is None or self.stopped.is_set():
+            is_unwanted = (config_dir() / "no-tray").exists()
+            if session is None or birth is None or is_unwanted or self.stopped.is_set():
                 return
             root = _status_root(session)
             root.mkdir(parents=True, exist_ok=True)
@@ -143,7 +156,8 @@ class _Publisher:
             status = self.status
             if status != last:
                 try:
-                    pending.write_text(json.dumps(asdict(status)), encoding="utf-8")
+                    body = {**asdict(status), "has_keeper": self.has_keeper}
+                    pending.write_text(json.dumps(body), encoding="utf-8")
                     pending.replace(record)
                 except OSError:
                     # Readers or antivirus can briefly hold the old name on Windows.
@@ -157,11 +171,13 @@ class _Publisher:
 
 
 @contextmanager
-def worker_tray_wait() -> Iterator[Callable[[WarmingStatus], None] | None]:
+def worker_tray_wait(
+    has_keeper: bool = False,
+) -> Iterator[Callable[[WarmingStatus], None] | None]:
     if sys.platform != "win32":
         yield None
         return
-    publisher = _Publisher()
+    publisher = _Publisher(has_keeper)
     try:
         threading.Thread(target=publisher.run, name="tray-activity", daemon=True).start()
     except RuntimeError:

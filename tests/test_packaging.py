@@ -21,6 +21,7 @@ import pytest
 
 from einherjar.distribution.install import client_install_text
 from einherjar.distribution.reader import read_current
+from einherjar_cli.tray.__main__ import IMAGES
 
 ROOT = Path(__file__).resolve().parents[1]
 SERVER_SRC = ROOT / "src" / "einherjar"
@@ -244,9 +245,7 @@ def test_both_wheels_install_into_clean_environments(tmp_path: Path) -> None:
     server_requires, server_scripts = _metadata(server_wheel)
     _assert_client_requirements(client_requires)
     with zipfile.ZipFile(client_wheel) as archive:
-        assert {"einherjar_cli/tray/running.png", "einherjar_cli/tray/warming.png"}.issubset(
-            archive.namelist()
-        )
+        assert {f"einherjar_cli/tray/{name}.png" for name in IMAGES}.issubset(archive.namelist())
     assert client_scripts == {"einherjar": "einherjar_cli.cli:main"}
     assert server_scripts == {"einherjar-server": "einherjar.__main__:main"}
     assert _dependency_names(server_requires) == {

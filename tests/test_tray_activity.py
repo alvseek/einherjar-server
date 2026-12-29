@@ -2,17 +2,28 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from importlib import import_module
 from pathlib import Path
 
 import pytest
 
+from einherjar_cli.keeper.records import OpenWorker
 from einherjar_cli.parent_warming import WarmingStatus
 from einherjar_cli.tray import activity, windows
+from einherjar_cli.tray import workers as workers_menu
+from einherjar_cli.tray.workers import view_shared, view_workers
+
+
+@pytest.fixture(autouse=True)
+def tray_is_wanted(no_real_claude, tmp_path):
+    """The other tests run without icons; these are about them, with stand-ins for the desktop."""
+    shutil.rmtree(tmp_path / "config")
 
 
 def record(root: Path, pid: int, birth: int, **status) -> Path:
@@ -29,20 +40,23 @@ def test_aggregate_counts_waits_and_uses_earliest_check(tmp_path):
 
     status = activity.read_activity(tmp_path, proc.get)
     assert status == activity.TrayStatus(2, 720)
-    assert status.tooltip(0) == "Einherjar: 2 workers running · Next warming check in 12 min"
-    assert status.tooltip(720) == "Einherjar: 2 workers running · Next warming check due now"
+    assert status.warming_text(0) == "Next warming check in 12 min"
+    assert status.warming_text(720) == "Next warming check due now"
     assert not stale.exists()
 
     second.unlink()
     first.write_text('{"sending": true}', encoding="utf-8")
     status = activity.read_activity(tmp_path, proc.get)
     assert status.warming
-    assert status.tooltip(0) == "Einherjar: 1 worker running · Sending warming request"
+    assert (status.workers, status.warming_text(0)) == (1, "Sending warming request")
 
     first.write_text("{}", encoding="utf-8")
     status = activity.read_activity(tmp_path, proc.get)
     assert not status.warming
-    assert status.tooltip(0) == "Einherjar: 1 worker running"
+    assert status.workers == 1
+
+    first.write_text('{"has_keeper": true, "check_at": 60}', encoding="utf-8")
+    assert activity.read_activity(tmp_path, proc.get) == activity.TrayStatus(0, 60)
 
 
 @pytest.mark.parametrize("raise_in_wait", [False, True])
@@ -128,39 +142,144 @@ def test_status_cleanup_retries_after_a_reader_releases_the_file(tmp_path, monke
     assert not path.exists()
 
 
-def test_helper_updates_existing_icon_and_stops_after_the_last_wait(tmp_path, monkeypatch):
+def worker(state: str = "waiting", kind: str = "spawn", task: str = "login fix", **more):
+    asks = {"text": "Bash: git push", "reason": ""} if state == "asking" else None
+    return OpenWorker(
+        task + state, 1, 1, "key", "ref", "/x/invintiry", kind, task, state, asks, **more
+    )
+
+
+NONE, WARM = activity.TrayStatus(0), activity.TrayStatus(1, 720)
+
+
+@pytest.mark.parametrize(
+    "workers,status,image,title",
+    [
+        (["waiting"], NONE, "waiting", "Einherjar: 0 working, 1 waiting"),
+        (["waiting", "working"], NONE, "running", "Einherjar: 1 working, 1 waiting"),
+        ([], activity.TrayStatus(2), "running", "Einherjar: 2 working, 0 waiting"),
+        (
+            ["working"],
+            WARM,
+            "warming",
+            "Einherjar: 2 working, 0 waiting · Next warming check in 12 min",
+        ),
+        (["working", "asking"], WARM, "asking", "Einherjar: login fix asks: Bash: git push"),
+    ],
+)
+def test_the_picture_for_the_workers(workers, status, image, title):
+    seen = view_workers([worker(state) for state in workers], status, 0)
+    assert (seen.image, seen.title) == (image, title)
+
+
+def test_the_shared_worker_has_an_icon_of_its_own():
+    shared = worker("working", "shared", "count files")
+    assert view_workers([shared], NONE, 0) is None
+    assert view_shared([worker()]) is None
+    seen = view_shared([worker(), shared])
+    assert (seen.image, seen.title, seen.workers) == (
+        "shared-working",
+        "Shared worker: count files: working",
+        (shared,),
+    )
+    assert view_shared([worker("waiting", "shared")]).image == "shared-waiting"
+    assert view_shared([worker("asking", "shared")]).image == "asking"
+
+
+def test_a_long_question_fits_the_icon():
+    long = worker("asking", task="t" * 90)
+    assert len(view_workers([long], NONE, 0).title) <= 127
+    assert len(view_shared([worker("working", "shared", "t" * 300)]).title) <= 127
+
+
+class Icon:
+    visible = False
+    icon = None
+    title = None
+
+    def __init__(self):
+        self.menus = 0
+
+    def update_menu(self):
+        self.menus += 1
+
+    def stop(self):
+        self.visible = False
+
+
+def test_the_icon_follows_the_workers_and_leaves_with_the_last(monkeypatch):
     helper = import_module("einherjar_cli.tray.__main__")
-    states = iter(
+    first, asking = worker("working"), worker("asking")
+    views = iter(
         [
-            activity.TrayStatus(1),
-            activity.TrayStatus(2, 720),
-            activity.TrayStatus(2, sending=True),
-            activity.TrayStatus(0),
+            view_workers([first], NONE, 0),
+            view_workers([first], NONE, 0),
+            view_workers([asking], NONE, 0),
+            None,
         ]
     )
-    rendered = []
-
-    class Icon:
-        visible = False
-        icon = None
-        title = None
-
-        def stop(self):
-            rendered.append("stopped")
-
-    icon = Icon()
-    monkeypatch.setattr(helper, "read_activity", lambda root: next(states))
-    monkeypatch.setattr(helper.time, "time", lambda: 0)
+    icon, shown = Icon(), []
     monkeypatch.setattr(
-        helper.time, "sleep", lambda seconds: rendered.append((icon.icon, icon.title, icon.visible))
+        helper.time, "sleep", lambda _: shown.append((icon.icon, icon.visible, icon.menus))
     )
-    helper._display(icon, tmp_path, {False: "blue", True: "yellow"})
-    assert rendered == [
-        ("blue", "Einherjar: 1 worker running", True),
-        ("yellow", "Einherjar: 2 workers running · Next warming check in 12 min", True),
-        ("yellow", "Einherjar: 2 workers running · Sending warming request", True),
-        "stopped",
+    helper._display(icon, lambda: next(views), {"running": "blue", "asking": "pink"})
+    assert shown == [("blue", True, 1), ("blue", True, 1), ("pink", True, 2)]
+    assert not icon.visible
+
+
+@pytest.mark.skipif(os.name != "nt", reason="pystray is installed on Windows only")
+def test_the_menu_offers_what_fits_each_worker(monkeypatch):
+    helper = import_module("einherjar_cli.tray.__main__")
+    done, icon = [], Icon()
+    icon.workers = (worker("waiting", task="a"), worker("asking", task="b"))
+    monkeypatch.setattr(workers_menu, "close", lambda each, say: done.append(("close", each.task)))
+    monkeypatch.setattr(workers_menu, "force_quit", lambda each: done.append(("quit", each.task)))
+    items = list(helper._menu(icon))
+    assert [str(item.text) for item in items if item.text != "- - - -"] == [
+        "a: waiting",
+        "b: needs an answer",
+        "Close all waiting",
+        "Force quit all",
     ]
+    first, second = ([str(line.text) for line in item.submenu.items] for item in items[:2])
+    assert first == ["Read the conversation", "Close"]
+    assert second == ["Bash: git push", "Read the conversation", "Force quit"]
+    items[0].submenu.items[-1](icon)
+    items[1].submenu.items[-1](icon)
+    deadline = time.monotonic() + 5
+    while len(done) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert sorted(done) == [("close", "a"), ("quit", "b")]
+
+
+def test_force_quit_ends_a_keeper_that_does_not_answer(monkeypatch):
+    ended = []
+    monkeypatch.setattr(workers_menu.link, "call", unreachable)
+    monkeypatch.setattr(workers_menu.os, "kill", lambda pid, signal: ended.append(pid))
+    monkeypatch.setattr(workers_menu.records, "process_birth", lambda pid: 2)
+    workers_menu.force_quit(worker())
+    assert ended == []  # Another process has that number now.
+    monkeypatch.setattr(workers_menu.records, "process_birth", lambda pid: 1)
+    workers_menu.force_quit(worker())
+    assert ended == [1]
+
+
+def unreachable(*_):
+    raise workers_menu.link.NotReachable("gone")
+
+
+def test_no_icon_where_the_user_wants_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("EINHERJAR_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(activity.sys, "platform", "win32")
+    monkeypatch.setattr(activity, "desktop_session", lambda: 1)
+    started = []
+    monkeypatch.setattr(activity, "ensure_helper", lambda *given: started.append(given))
+    (tmp_path / "no-tray").touch()
+    activity.show_icon("shared")
+    assert started == []
+    (tmp_path / "no-tray").unlink()
+    activity.show_icon("shared")
+    assert started == [((tmp_path / "tray" / "1" / "shared").resolve(), "shared")]
 
 
 def test_no_desktop_does_not_attempt_to_launch(tmp_path, monkeypatch):

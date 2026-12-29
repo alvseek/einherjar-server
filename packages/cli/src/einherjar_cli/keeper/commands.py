@@ -6,15 +6,17 @@ import argparse
 import json
 import sys
 import time
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from typing import TextIO
 
 from einherjar_cli.keeper import link, records
+from einherjar_cli.keeper.reading import NoTranscript, write_page
 from einherjar_cli.keeper.records import OpenWorker
 from einherjar_cli.keeper.turns import WorkerTurn, ask_keeper
 
 #: Commands that need neither the registry nor a sign-in, so that nothing slows a stop down.
-LOCAL = ("workers", "stop", "close-worker", "ask-user")
+LOCAL = ("workers", "stop", "close-worker", "ask-user", "read")
 #: Commands that go on waiting for the worker, like ``ask``.
 ANSWERS = ("allow", "deny", "wait")
 _LISTED_DAYS = 7
@@ -38,6 +40,9 @@ def add_parsers(sub) -> None:
 
     user_p = sub.add_parser("ask-user", help="mark a worker's question as brought to the user")
     user_p.add_argument("ref")
+
+    read_p = sub.add_parser("read", help="open a worker's conversation as a page to read")
+    read_p.add_argument("ref")
 
     close_p = sub.add_parser("close-worker", help="save an agent's memory and close its worker")
     close_p.add_argument("ref")
@@ -74,6 +79,8 @@ def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | No
         return _list(args.json, out)
     if args.command == "stop":
         return _stop(args.ref, args.all, out, err)
+    if args.command == "read":
+        return _read(args.ref, out, err)
     worker = records.find_open(args.ref)
     if worker is None:
         known = records.read_known(args.ref)
@@ -110,6 +117,18 @@ def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | No
         return 1
     print(turn.answer.get("text", turn.event), file=err)
     return 1
+
+
+def _read(ref: str, out: TextIO, err: TextIO) -> int:
+    known = records.read_known(ref)
+    try:
+        page = write_page(ref, known.task if known else "")
+    except NoTranscript as exc:
+        print(str(exc), file=err)
+        return 1
+    print(page, file=out)
+    webbrowser.open(page.as_uri())
+    return 0
 
 
 def _stop(ref: str | None, everyone: bool, out: TextIO, err: TextIO) -> int:
