@@ -213,6 +213,44 @@ async def _close_turn(
     buffer.append({"action": "close", "row": row, "status": status, "error": error})
 
 
+#: How long a finished turn waits for the registry before its row is left for the next command.
+_REGISTRY_SECONDS = 3
+
+
+class _Tracking:
+    """The registry row of one turn, written beside the turn: it must never hold a worker up."""
+
+    def __init__(
+        self, registry: RegistryClient, buffer: PendingBuffer, row: dict, err: TextIO
+    ) -> None:
+        self._registry, self._buffer, self._row, self._err = registry, buffer, row, err
+        self._recording = asyncio.create_task(self._begin())
+
+    async def _begin(self) -> dict | None:
+        try:
+            await self._buffer.flush(_sender(self._registry))
+        except Exception as exc:  # noqa: BLE001 - a corrupt buffer must not block the turn
+            print(f"warning: pending rows were left untouched: {exc}", file=self._err)
+        return await _record(self._registry, self._buffer, self._row, self._err)
+
+    async def _finish(self, status: str, detail: str) -> None:
+        stored = await self._recording
+        await _close_turn(
+            self._registry, self._buffer, stored, self._row, self._err, status, detail
+        )
+
+    async def close(self, status: str, detail: str = "") -> None:
+        try:
+            await asyncio.wait_for(self._finish(status, detail), _REGISTRY_SECONDS)
+        except TimeoutError:
+            # The registry keeps one row for each session, so sending it twice does no harm.
+            error = detail[-2000:] or None
+            self._buffer.append(
+                {"action": "close", "row": self._row, "status": status, "error": error}
+            )
+            print("warning: the registry is slow; the row is buffered", file=self._err)
+
+
 async def ask(
     target_text: str,
     *,
@@ -296,11 +334,6 @@ async def _ask(
         print(str(exc), file=err)
         return 1
 
-    try:
-        await buffer.flush(_sender(registry))
-    except Exception as exc:  # noqa: BLE001 - a corrupt buffer must not block the consult
-        print(f"warning: pending rows were left untouched: {exc}", file=err)
-
     place = Path(folder or (known.folder if known else os.getcwd()))
     row = _row(
         target,
@@ -348,28 +381,25 @@ async def _run(
     err: TextIO,
 ) -> int:
     """Record one turn, wait for it, and print what came of it."""
-    # Recorded beside the turn, not before it: the registry must never hold a worker up.
-    recording = asyncio.create_task(_record(registry, buffer, row, err))
+    tracking = _Tracking(registry, buffer, row, err)
     started = datetime.now(timezone.utc).astimezone()
     try:
         await asyncio.to_thread(ensure_session, target, title)
         with worker_tray_wait() as report, warm_parent_during_wait(warm_parent, report):
             result = await asyncio.to_thread(turn)
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
-        stored = await recording
-        await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
+        await tracking.close("failed", str(exc))
         print(f"the turn could not start: {exc}", file=err)
         return 1
 
-    stored = await recording
     if result.returncode != 0:
-        await _close_turn(registry, buffer, stored, row, err, "failed", result.stderr or "")
+        await tracking.close("failed", result.stderr or "")
         print(result.stderr or "the turn failed", file=err)
         usage = await asyncio.to_thread(read_context_usage, target.ref)
         print(_context_line(usage), file=err)
         return 1
 
-    await _close_turn(registry, buffer, stored, row, err, "completed")
+    await tracking.close("completed")
     if isinstance(result, WorkerTurn) and result.event != "reply":
         print(commands.describe(target.ref, result), file=out)
         return 0
@@ -431,12 +461,8 @@ async def wrap_up(
     except WorkerError as exc:
         print(str(exc), file=err)
         return 1
-    try:
-        await buffer.flush(_sender(registry))
-    except Exception as exc:  # noqa: BLE001 - corrupt tracking must not block a valid turn
-        print(f"warning: pending rows were left untouched: {exc}", file=err)
     row = _row(target, project=project or project_name(), theme="wrap-up", domain=None)
-    stored = await _record(registry, buffer, row, err)
+    tracking = _Tracking(registry, buffer, row, err)
 
     try:
         result = await asyncio.to_thread(
@@ -446,18 +472,13 @@ async def wrap_up(
             ),
         )
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
-        await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
+        await tracking.close("failed", str(exc))
         print(f"the wrap-up turn could not start: {exc}", file=err)
         return 1
-    await _close_turn(
-        registry,
-        buffer,
-        stored,
-        row,
-        err,
-        "completed" if result.returncode == 0 else "failed",
-        result.stderr or "" if result.returncode != 0 else "",
-    )
+    if result.returncode == 0:
+        await tracking.close("completed")
+    else:
+        await tracking.close("failed", result.stderr or "")
     if result.returncode != 0:
         print(result.stderr or "the wrap-up turn failed", file=err)
         return 1

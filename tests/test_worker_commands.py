@@ -13,6 +13,7 @@ import pytest
 import pytest_asyncio
 from test_cli import SETTINGS, FakeRegistry
 
+from einherjar_cli import cli
 from einherjar_cli.cli import answer, ask, build_parser, spawn, wrap_up
 from einherjar_cli.keeper import commands, link, records
 from einherjar_cli.state.pending import PendingBuffer
@@ -194,3 +195,25 @@ async def test_an_opencode_worker_has_neither_folder_nor_interrupt(shell: Shell)
     for option in ({"folder": "."}, {"interrupt": True}):
         assert (await shell.ask("ses_abc", "hello", **option)).code == 1
         assert "--folder and --interrupt" in shell.err
+
+
+class SilentRegistry(FakeRegistry):
+    async def create_session(self, payload: dict) -> dict:
+        await asyncio.sleep(60)
+
+
+async def test_a_silent_registry_delays_nobody(shell: Shell, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(cli, "_REGISTRY_SECONDS", 0.2)
+    shell.common["registry"] = SilentRegistry()
+    started = time.monotonic()
+    ref = await shell.spawn("hello")
+    assert (shell.reply, time.monotonic() - started < 15) == ("HELLO", True)
+    (left,) = shell.common["buffer"].read()
+    assert (left["action"], left["status"], left["row"]["session_ref"]) == (
+        "close",
+        "completed",
+        ref,
+    )
+    shell.common["registry"] = shell.registry
+    await shell.ask(ref, "hello")
+    assert shell.common["buffer"].read() == []
