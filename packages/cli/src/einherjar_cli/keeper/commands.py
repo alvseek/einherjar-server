@@ -32,14 +32,17 @@ def add_parsers(sub) -> None:
 
     allow_p = sub.add_parser("allow", help="say yes to a worker's question and wait on")
     allow_p.add_argument("ref")
+    allow_p.add_argument("question", nargs="?", help="its id, as shown with it")
     deny_p = sub.add_parser("deny", help="say no to a worker's question and wait on")
     deny_p.add_argument("ref")
+    deny_p.add_argument("question", nargs="?", help="its id, as shown with it")
     deny_p.add_argument("reason", nargs="?", default="")
     wait_p = sub.add_parser("wait", help="wait for what an open worker says next")
     wait_p.add_argument("ref")
 
     user_p = sub.add_parser("ask-user", help="mark a worker's question as brought to the user")
     user_p.add_argument("ref")
+    user_p.add_argument("question", nargs="?", help="its id, as shown with it")
 
     read_p = sub.add_parser("read", help="open a worker's conversation as a page to read")
     read_p.add_argument("ref")
@@ -65,7 +68,10 @@ def describe(ref: str, turn: WorkerTurn) -> str:
         if turn.answer.get("reason"):
             lines.append(f"reason:     {turn.answer['reason']}")
         lines += [f"folder:     {folder}" for folder in turn.answer.get("folders", ())]
-        lines.append(f'answer:     einherjar allow {ref}   or   einherjar deny {ref} "<reason>"')
+        if turn.answer.get("more"):
+            lines.append(f"behind it:  {turn.answer['more']} more, shown once this is answered")
+        this = f"{ref} {turn.answer.get('id', '')}"
+        lines.append(f'answer:     einherjar allow {this}   or   einherjar deny {this} "<reason>"')
         return "\n".join(lines)
     return f"ref:        {ref}\nstatus:     {turn.event}\n{turn.answer.get('text', '')}"
 
@@ -73,8 +79,13 @@ def describe(ref: str, turn: WorkerTurn) -> str:
 def answer_worker(worker: OpenWorker, args: argparse.Namespace) -> WorkerTurn:
     if args.command == "wait":
         return ask_keeper(worker, do="wait")
-    reason = getattr(args, "reason", "")
-    return ask_keeper(worker, do="answer", allow=args.command == "allow", reason=reason)
+    return ask_keeper(
+        worker,
+        do="answer",
+        question=args.question,
+        allow=args.command == "allow",
+        reason=getattr(args, "reason", ""),
+    )
 
 
 def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | None = None) -> int:
@@ -102,7 +113,7 @@ def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | No
         return 1
     try:
         if args.command == "ask-user":
-            turn = ask_keeper(worker, do="with_user")
+            turn = ask_keeper(worker, do="with_user", question=args.question)
         else:
             turn = ask_keeper(worker, do="close", save=not args.no_save)
     except link.NotReachable as exc:
@@ -206,7 +217,9 @@ def _list(as_json: bool, out: TextIO) -> int:
             file=out,
         )
         if row["question"]:
-            print(f"    asks: {row['question']['text']}", file=out)
+            asked = row["question"]
+            more = f"  (and {asked['more']} more behind it)" if asked.get("more") else ""
+            print(f"    asks {asked.get('id', '')}: {asked['text']}{more}", file=out)
         if row["left"]:
             print(f"    left in its folder: {row['left']}", file=out)
     return 0

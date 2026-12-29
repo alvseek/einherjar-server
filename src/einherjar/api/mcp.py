@@ -315,7 +315,10 @@ def build_mcp(
                 "wrap_up": "einherjar wrap-up <session-ref>",
                 "shared_worker": 'einherjar shared-worker --claude --prompt "<quick task>"',
                 "workers": "einherjar workers",
-                "answer": 'einherjar allow <session-ref> | deny <session-ref> "<reason>"',
+                "answer": (
+                    "einherjar allow <session-ref> <question> | "
+                    'deny <session-ref> <question> "<reason>"'
+                ),
                 "stop": "einherjar stop <session-ref> | --all",
                 "close": "einherjar close-worker <session-ref>",
             },

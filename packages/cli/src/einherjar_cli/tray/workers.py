@@ -41,12 +41,18 @@ def _short(text: str, length: int) -> str:
     return text if len(text) <= length else text[: length - 1] + "…"
 
 
+def asked(worker: OpenWorker) -> str:
+    """What it asks, and how many questions are open when there are several."""
+    question = worker.question or {}
+    count = f"(1 of {question['more'] + 1}) " if question.get("more") else ""
+    return count + question.get("text", "")
+
+
 def _question(workers: list[OpenWorker]) -> str | None:
     asking = next((worker for worker in workers if worker.state == "asking"), None)
     if asking is None:
         return None
-    question = (asking.question or {}).get("text", "")
-    return _short(f"{asking.task or 'A worker'} asks: {question}", _TIP - 12)
+    return _short(f"{asking.task or 'A worker'} asks: {asked(asking)}", _TIP - 12)
 
 
 def view_workers(workers: list[OpenWorker], activity: TrayStatus, now: float) -> View | None:

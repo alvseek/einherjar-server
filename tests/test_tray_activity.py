@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 
@@ -190,6 +191,13 @@ def test_a_long_question_fits_the_icon():
     long = worker("asking", task="t" * 90)
     assert len(view_workers([long], NONE, 0).title) <= 127
     assert len(view_shared([worker("working", "shared", "t" * 300)]).title) <= 127
+
+
+def test_the_icon_says_how_many_questions_are_open():
+    asking = worker("asking", task="login fix")
+    for more, words in ((0, "Read: a.png"), (2, "(1 of 3) Read: a.png")):
+        one = replace(asking, question={"id": "1a", "text": "Read: a.png", "more": more})
+        assert view_workers([one], NONE, 0).title == f"Einherjar: login fix asks: {words}"
 
 
 class Icon:

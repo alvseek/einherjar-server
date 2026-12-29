@@ -3,6 +3,10 @@
 Requests come on threads of their own and Claude's words on another, so every change happens under
 one lock. What a turn leads to is an *outcome*: a reply, a question, or an end. Outcomes are
 numbered, and whoever waits gets the first one after the moment they began to wait.
+
+Claude can ask several questions at once. They stand in a line, and only the first is shown. An
+answer names the question it is meant for and is refused when that one is not shown any more, so
+that a yes never passes on to a question that nobody saw.
 """
 
 from __future__ import annotations
@@ -105,7 +109,11 @@ class Keeper:
         self._outcomes: list[dict] = []
         self._waiting = 0
         self._undelivered: dict | None = None
-        self._question: Question | None = None
+        #: Every open question, in the order they came.
+        self._questions: list[Question] = []
+        #: The one that people see, and the only one that can be answered.
+        self._shown: Question | None = None
+        self._is_interrupting = False
         self._reply: Reply | None = None
         self._wrap: Wrap | None = None
         #: How the wrap-up of the project ended, until somebody has looked at it.
@@ -168,17 +176,23 @@ class Keeper:
 
     def _on_answer(self, request: dict) -> dict:
         with self._changed:
-            question = self._question
-            if question is None:
-                return {"event": "refused", "text": "this worker has not asked anything"}
-            self._question = None
-            self._set(state="working", question=None, with_user=False)
-            if request.get("allow"):
-                if question.offers or request.get("extra"):
-                    self._set(has_extra=True)
-                return self._await(lambda: self._claude.allow(question))
-            reason = request.get("reason") or "This was not allowed. Go on without it."
-            return self._await(lambda: self._claude.deny(question, reason))
+            question = self._shown
+            if question is None or request.get("question") != question.id:
+                return self._refuse_answer(request.get("question"))
+
+            def decide() -> None:
+                self._questions.remove(question)
+                if request.get("allow"):
+                    if question.offers or request.get("extra"):
+                        self._set(has_extra=True)
+                    self._claude.allow(question)
+                else:
+                    reason = request.get("reason") or "This was not allowed. Go on without it."
+                    self._claude.deny(question, reason)
+                self._show_first()
+
+            # With another question in line, that is the outcome, and it is there at once.
+            return self._await(decide)
 
     def _on_wait(self, request: dict) -> dict:
         with self._changed:
@@ -187,8 +201,8 @@ class Keeper:
                 return answer
             if self._end is not None:
                 return self._ended_answer()
-            if self._question is not None:
-                return self._asked_answer(self._question)
+            if self._shown is not None:
+                return self._asked_answer(self._shown)
             if not self._is_busy:
                 return {"event": "idle", "text": "this worker has nothing to do"}
             return self._await(_nothing)
@@ -201,8 +215,8 @@ class Keeper:
 
     def _on_with_user(self, request: dict) -> dict:
         with self._changed:
-            if self._question is None:
-                return {"event": "refused", "text": "this worker has not asked anything"}
+            if self._shown is None or request.get("question") != self._shown.id:
+                return self._refuse_answer(request.get("question"))
             self._set(with_user=True)
             return {"event": "done"}
 
@@ -244,8 +258,7 @@ class Keeper:
     def _begin(self, task: str | None = None) -> None:
         self._has_tried_to_save = False
         self._report = None
-        changes = {} if task is None else {"task": task}
-        self._set(state="working", **changes)
+        self._show_first(**({} if task is None else {"task": task}))
 
     def _work(self, prompt: str, task: str) -> dict:
         self._begin(task)
@@ -264,10 +277,42 @@ class Keeper:
         return self._outcomes[number]
 
     def _interrupt(self) -> dict:
-        self._question = None
-        self._set(question=None, with_user=False)
+        # Claude takes back its questions one after the other. None is shown meanwhile.
+        self._is_interrupting = True
+        self._show_first()
         # Claude ignores an interrupt that comes before it has begun, so it is repeated.
         return self._await(self._claude.interrupt, again_after=_INTERRUPT_AGAIN)
+
+    # --- questions ------------------------------------------------------------------------
+
+    def _show_first(self, state: str = "working", **changes) -> None:
+        """Show the question that is first in line. Without one, the worker is in ``state``."""
+        first = self._questions[0] if self._questions and not self._is_interrupting else None
+        is_new = first is not None and first is not self._shown
+        if first is None:
+            changes.update(state=state, question=None, with_user=False)
+        else:
+            asked = {"id": first.id, "text": first.describe(), "reason": first.reason}
+            changes.update(state="asking", question={**asked, "more": len(self._questions) - 1})
+            if is_new:
+                changes.update(with_user=False, last_work=self._now())
+        self._shown = first
+        self._set(**changes)
+        if is_new:
+            self._add(self._asked_answer(first))
+
+    def _refuse_answer(self, named: str | None) -> dict:
+        if self._shown is None:
+            text = "this worker has no open question"
+        elif named:
+            text = f"{named!r} is not the question it asks now"
+        else:
+            text = "an answer has to name its question"
+        ref = self.worker.session_ref
+        return {
+            "event": "refused",
+            "text": f"nothing was answered: {text}. See what it asks: einherjar wait {ref}",
+        }
 
     def _send_wrap(self, prompt: str, **how) -> dict:
         self._wrap = Wrap(self._now(), **how)
@@ -334,8 +379,11 @@ class Keeper:
 
     def replied(self, reply: Reply) -> None:
         with self._changed:
-            self._question = None
-            changes: dict = {"state": "waiting", "question": None, "with_user": False}
+            self._is_interrupting = False
+            # A subagent in the background goes on, and what it asks stays open. Claude takes the
+            # question back itself when that subagent was stopped too.
+            self._questions = [each for each in self._questions if each.is_of_subagent]
+            changes: dict = {}
             if reply.session_ref:
                 changes["session_ref"] = reply.session_ref
             wrap, self._wrap = self._wrap, None
@@ -349,11 +397,11 @@ class Keeper:
                 changes["unsaved"] = False
             if wrap is not None and wrap.repositories is not None and not reply.was_interrupted:
                 self._report = reply
-            self._set(**changes)
             if reply.was_interrupted:
                 self._add({"event": "interrupted", "text": "this worker was interrupted"})
             else:
                 self._add({"event": "reply", "text": reply.text, "is_error": reply.is_error})
+            self._show_first("waiting", **changes)
 
     def asked(self, question: Question) -> None:
         if question.is_routine:
@@ -372,16 +420,15 @@ class Keeper:
                 with suppress(ClaudeClosed):
                     self._claude.deny(question, NOBODY)
                 return
-            self._question = question
-            text = {"text": question.describe(), "reason": question.reason}
-            self._set(state="asking", question=text, last_work=self._now())
-            self._add(self._asked_answer(question))
+            self._questions.append(question)
+            self._show_first()
 
     def withdrawn(self, request_id: str) -> None:
         with self._changed:
-            if self._question is not None and self._question.request_id == request_id:
-                self._question = None
-                self._set(state="working", question=None, with_user=False)
+            left = [each for each in self._questions if each.request_id != request_id]
+            if len(left) < len(self._questions):
+                self._questions = left
+                self._show_first()
 
     def ended(self, detail: str) -> None:
         with self._changed:
@@ -452,10 +499,11 @@ class Keeper:
         ends = [outcome for outcome in self._outcomes if outcome["event"] == "ended"]
         return ends[-1] if ends else {"event": "ended", "text": "Claude has ended"}
 
-    @staticmethod
-    def _asked_answer(question: Question) -> dict:
+    def _asked_answer(self, question: Question) -> dict:
         return {
             "event": "question",
+            "id": question.id,
+            "more": len(self._questions) - 1,
             "text": question.describe(),
             "reason": question.reason,
             "folders": list(question.folders),

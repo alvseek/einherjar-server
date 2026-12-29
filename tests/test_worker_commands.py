@@ -132,17 +132,41 @@ async def test_stop_all_reaches_every_worker_and_leaves_them_open(shell: Shell, 
 async def test_a_question_is_answered_by_command(shell: Shell) -> None:
     ref = await shell.spawn("ask")
     assert "Write: /elsewhere/a.txt" in shell.out
-    assert f"einherjar allow {ref}" in shell.out
+    first = records.find_open(ref).question["id"]
+    assert f"einherjar allow {ref} {first}" in shell.out
     await shell.do("workers")
-    assert "asks: Write: /elsewhere/a.txt" in shell.out
-    assert (await shell.do("ask-user", ref)).code == 0
+    assert f"asks {first}: Write: /elsewhere/a.txt" in shell.out
+    assert (await shell.do("ask-user", ref, first)).code == 0
     assert records.find_open(ref).with_user
-    await shell.do("allow", ref)
+    assert (await shell.do("allow", ref)).code == 1
+    assert f"einherjar wait {ref}" in shell.err
+    await shell.do("allow", ref, first)
     assert json.loads(shell.reply)["behavior"] == "allow"
     await shell.ask(ref, "ask")
     await shell.do("deny", ref, "not there")
+    assert shell.code == 1  # The reason alone names no question.
+    await shell.do("deny", ref, records.find_open(ref).question["id"], "not there")
     assert json.loads(shell.reply)["message"] == "not there"
-    assert (await shell.do("allow", ref)).code == 1
+    assert (await shell.do("allow", ref, first)).code == 1
+
+
+async def test_several_questions_are_answered_one_after_the_other(shell: Shell) -> None:
+    ref = await shell.spawn("several /x/1 /x/2 /x/3")
+    deadline = time.monotonic() + 10
+    while (records.find_open(ref).question or {}).get("more") != 2:
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.02)
+    await shell.do("workers")
+    assert "Read: /x/1  (and 2 more behind it)" in shell.out
+    first = records.find_open(ref).question["id"]
+    await shell.do("allow", ref, first)
+    assert "Read: /x/2" in shell.out and "behind it:  1 more" in shell.out
+    assert (await shell.do("allow", ref, first)).code == 1
+    second = records.find_open(ref).question["id"]
+    await shell.do("deny", ref, second, "no")
+    assert "Read: /x/3" in shell.out and "behind it" not in shell.out
+    await shell.do("allow", ref, records.find_open(ref).question["id"])
+    assert json.loads(shell.reply) == {"/x/1": "allow", "/x/2": "deny", "/x/3": "allow"}
 
 
 async def test_a_worker_moves_with_its_conversation(shell: Shell, tmp_path: Path) -> None:
@@ -245,7 +269,7 @@ async def test_the_shared_worker_opens_anew_when_it_must(
     await shell.shared("ask" if change == "extra" else "hello")
     first = records.open_workers()[0]
     if change == "extra":
-        await shell.do("allow", first.session_ref)
+        await shell.do("allow", first.session_ref, first.question["id"])
         assert records.open_workers()[0].has_extra
     options = {"folder": {"folder": str(tmp_path / "other")}, "model": {"model": "opus"}}
     await shell.shared("hello", **options.get(change, {}))

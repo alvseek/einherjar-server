@@ -8,13 +8,14 @@ Everything it says arrives on one reader thread and is handed to the listener in
 from __future__ import annotations
 
 import json
+import secrets
 import subprocess
 import threading
 import uuid
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -66,6 +67,10 @@ class Question:
     offers: tuple[dict, ...] = ()
     #: Nothing but this program's own rule made Claude ask: the file is within its limits.
     is_routine: bool = False
+    #: A subagent asks. In the background it can go on asking after Claude's own turn has ended.
+    is_of_subagent: bool = False
+    #: What a person names to answer this question and no other one.
+    id: str = field(default_factory=lambda: secrets.token_hex(3))
 
     @property
     def folders(self) -> tuple[str, ...]:
@@ -112,6 +117,8 @@ class OpenClaude:
         self._writing = threading.Lock()
         self._errors: deque[str] = deque(maxlen=20)
         self._interrupted = False
+        #: Claude's own turn runs. Its subagents in the background can work without one.
+        self._in_turn = False
         self._calls: dict[str, str] = {}
         self._done: list[str] = []
         self._process = popen(
@@ -131,6 +138,7 @@ class OpenClaude:
     # --- to Claude ----------------------------------------------------------------------
 
     def send(self, text: str) -> None:
+        self._in_turn = True
         self._write({"type": "user", "message": {"role": "user", "content": text}})
 
     def interrupt(self) -> None:
@@ -221,12 +229,18 @@ class OpenClaude:
             self._take_request(message)
         elif kind == "control_cancel_request":
             self._listener.withdrawn(message.get("request_id", ""))
+        elif kind == "control_response":
+            # Without a turn of its own there is no result either: only this says that it stopped.
+            if self._interrupted and not self._in_turn:
+                self._interrupted = False
+                self._listener.replied(Reply("", "", is_error=True, was_interrupted=True))
         elif kind == "assistant":
-            self._listener.busy()
             if message.get("parent_tool_use_id") is None:
+                self._in_turn = True
                 for block in _blocks(message):
                     if block.get("type") == "tool_use":
                         self._calls[block["id"]] = block["name"]
+            self._listener.busy()
         elif kind == "user":
             for block in _blocks(message):
                 if block.get("type") == "tool_result" and not block.get("is_error"):
@@ -249,7 +263,7 @@ class OpenClaude:
             was_interrupted=self._interrupted and is_error,
             done=tuple(self._done),
         )
-        self._interrupted = False
+        self._interrupted = self._in_turn = False
         self._calls.clear()
         self._done.clear()
         self._listener.replied(reply)
@@ -281,6 +295,7 @@ class OpenClaude:
                 reason=request.get("decision_reason") or request.get("description") or "",
                 offers=offers,
                 is_routine=tool in FILE_TOOLS and _only_our_rule(request),
+                is_of_subagent=bool(request.get("agent_id")),
             )
         )
 

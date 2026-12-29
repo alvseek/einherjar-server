@@ -57,7 +57,7 @@ def _menu(icon):
     """The workers, each with what can be done to it."""
     from pystray import Menu, MenuItem
 
-    from einherjar_cli.tray.workers import close, force_quit, label
+    from einherjar_cli.tray.workers import asked, close, force_quit, label
 
     def say(text: str) -> None:
         icon.notify(text, "Einherjar")
@@ -87,7 +87,7 @@ def _menu(icon):
     for worker in workers:
         items = [MenuItem("Read the conversation", run(read, worker))]
         if worker.question:
-            items.insert(0, MenuItem(worker.question.get("text", "")[:100], None, enabled=False))
+            items.insert(0, MenuItem(asked(worker)[:100], None, enabled=False))
         if worker.state == "waiting":
             items.append(MenuItem("Close", run(close, worker, say)))
         else:

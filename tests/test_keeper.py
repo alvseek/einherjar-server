@@ -130,9 +130,9 @@ def test_a_question_ends_the_wait_and_its_answer_goes_on(keep) -> None:
     assert worker.state == "asking"
     assert worker.question["text"] == "Write: /elsewhere/a.txt"
     assert do(keeper, "wait")["event"] == "question"
-    assert do(keeper, "with_user")["event"] == "done"
+    assert do(keeper, "with_user", question=asked["id"])["event"] == "done"
     assert records.find_open(REF).with_user
-    answer = do(keeper, "answer", allow=True)
+    answer = do(keeper, "answer", question=asked["id"], allow=True)
     assert json.loads(answer["text"])["behavior"] == "allow"
     worker = records.find_open(REF)
     assert (worker.state, worker.question, worker.with_user) == ("waiting", None, False)
@@ -141,11 +141,11 @@ def test_a_question_ends_the_wait_and_its_answer_goes_on(keep) -> None:
 
 def test_a_no_gives_nothing_extra(keep) -> None:
     keeper = keep()
-    turn(keeper, "ask")
-    answer = do(keeper, "answer", allow=False, reason="not there")
+    asked = turn(keeper, "ask")["id"]
+    answer = do(keeper, "answer", question=asked, allow=False, reason="not there")
     assert json.loads(answer["text"])["message"] == "not there"
     assert not keeper.worker.has_extra
-    assert do(keeper, "answer", allow=True)["event"] == "refused"
+    assert do(keeper, "answer", question=asked, allow=True)["event"] == "refused"
 
 
 OURS = {"source": "flagSettings", "tool_name": "Write"}
@@ -183,7 +183,7 @@ def test_the_folder_to_allow_is_the_repository_of_the_file(keep, tmp_path) -> No
     for path, folder in (("repo/src/a.txt", "repo"), ("plain/a.txt", "plain")):
         asked = turn(keeper, f"because Write {(tmp_path / path).as_posix()} {why}")
         assert [Path(each) for each in asked["folders"]] == [tmp_path / folder]
-        decision = json.loads(do(keeper, "answer", allow=True)["text"])
+        decision = json.loads(do(keeper, "answer", question=asked["id"], allow=True)["text"])
         (rule,) = decision["updatedPermissions"]
         assert (rule["type"], rule["destination"]) == ("addDirectories", "session")
 

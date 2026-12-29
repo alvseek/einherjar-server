@@ -13,7 +13,7 @@ from test_keeper import EPISODE, Clock, do, turn, until
 from test_open_claude import REF
 
 from einherjar_cli.keeper import commands, records
-from einherjar_cli.keeper.claude import OpenClaude
+from einherjar_cli.keeper.claude import OpenClaude, Question
 from einherjar_cli.keeper.records import OpenWorker
 from einherjar_cli.keeper.service import (
     CLOSE_AFTER,
@@ -112,7 +112,7 @@ def test_the_same_push_is_a_question_before_and_after_the_wrap_up(tmp_path, open
     keeper = open_in(app, Wrapping())
     asked = turn(keeper, "wrap " + json.dumps({"run": [push(app)], "say": "x"}))
     assert (asked["event"], asked["text"]) == ("question", f"Bash: {push(app)}")
-    do(keeper, "answer", allow=False)
+    do(keeper, "answer", question=asked["id"], allow=False)
     assert do(keeper, "save")["event"] == "saved"
     assert turn(keeper, "wrap " + json.dumps({"run": [push(app)], "say": "x"}))["event"] == (
         "question"
@@ -128,7 +128,15 @@ def test_other_pushes_still_ask_and_closing_again_goes_on(tmp_path, open_in, wha
     asked = do(keeper, "close")
     assert (asked["event"], asked["text"]) == ("question", f"Bash: {push(app, what)}")
     assert do(keeper, "close")["event"] == "busy"
-    assert do(keeper, "answer", allow=False)["event"] == "reply"
+    # Its own push passes beside the open question, and changes nothing about it.
+    passed = []
+    allow = keeper._claude.allow
+    keeper._claude.allow = passed.append
+    keeper.asked(Question("own", "Bash", {"command": push(app)}, ""))
+    keeper._claude.allow = allow
+    assert [each.request_id for each in passed] == ["own"]
+    assert (keeper.worker.question["id"], keeper.worker.question["more"]) == (asked["id"], 0)
+    assert do(keeper, "answer", question=asked["id"], allow=False)["event"] == "reply"
     assert do(keeper, "close")["event"] == "closed"
     assert claude.kinds == ["project"]  # Not a second time.
 

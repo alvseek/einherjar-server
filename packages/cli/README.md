@@ -44,7 +44,8 @@ einherjar spawn --prompt "..."                   # start a fresh session, no fle
 einherjar spawn --worker FILE --prompt "..."     # start a lean Claude Code worker
 einherjar shared-worker --claude --prompt "..."  # quick task for the one shared worker
 einherjar workers [--json]                       # this machine's workers and their questions
-einherjar allow <ref> | deny <ref> "<reason>"    # answer a worker's question and wait on
+einherjar allow <ref> <question>                 # yes to the question with this id, and wait on
+einherjar deny <ref> <question> "<reason>"       # no to it, and wait on
 einherjar stop <ref> | --all                     # interrupt; the worker stays open
 einherjar wait <ref>                             # wait for what an open worker says next
 einherjar read <ref>                             # open a worker's conversation as a page
@@ -92,9 +93,12 @@ finishes its turn first.)
 - **Folder.** The worker may read and write where it was started, or in `--folder`. On an existing
   session `--folder` moves it.
 - **Questions.** It asks before it touches another folder, and before commands that reach others or
-  cannot be undone. `ask` then returns the question, and `allow` or `deny` goes on. Claude Code
-  judges other commands itself (its `auto` mode). The list of commands catches the usual way to
-  write them, not every way: what must be safe for certain has to be out of a worker's reach.
+  cannot be undone. `ask` then returns the question with its id, and `allow` or `deny` goes on.
+  Several can be open at once: they are shown one after the other, and an answer returns the next
+  one. An answer reaches only the question whose id it names, and only while that one is shown;
+  otherwise it is refused and nothing happens. `stop` ends all open questions.
+  Claude Code judges other commands itself (its `auto` mode). The list of commands catches the usual
+  way to write them, not every way: what must be safe for certain has to be out of a worker's reach.
 - **Your own list.** `.einherjar.json` in the folder replaces the built-in list:
   `{"askFirst": ["git push *", "make deploy"]}`. It is read when the worker is opened.
 - **Busy.** A second message is refused while it works, unless `--interrupt` gives it the new

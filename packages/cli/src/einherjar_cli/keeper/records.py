@@ -33,7 +33,7 @@ class OpenWorker:
     task: str = ""
     #: ``working``, ``waiting``, ``asking`` or ``closing``.
     state: str = "waiting"
-    #: What it asks, for a person: ``text`` and ``reason``.
+    #: What it asks, for a person: ``id``, ``text``, ``reason``, and how many ``more`` wait.
     question: dict | None = None
     #: The agent brought this question to the user.
     with_user: bool = False

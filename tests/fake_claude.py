@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 import threading
+import time
 import uuid
 
 session = next(
@@ -24,13 +25,16 @@ def content(option):
 # Read at the start, as Claude Code does.
 files = {"system": content("--system-prompt-file"), "mcp": content("--mcp-config")}
 decisions = {}
-arrived = threading.Condition()
+arrived = threading.Condition(threading.RLock())
 stopped = threading.Event()
+speaking = threading.Lock()
+asking = []
 
 
 def say(**message):
-    sys.stdout.buffer.write(json.dumps(message).encode() + b"\n")
-    sys.stdout.buffer.flush()
+    with speaking:
+        sys.stdout.buffer.write(json.dumps(message).encode() + b"\n")
+        sys.stdout.buffer.flush()
 
 
 def finish(text, subtype="success"):
@@ -52,12 +56,22 @@ def use(tool, failed=False):
     )
 
 
-def ask(request_id, offers=None, tool="Write", path="/elsewhere/a.txt", command=None, **why):
+def ask(
+    request_id,
+    offers=None,
+    tool="Write",
+    path="/elsewhere/a.txt",
+    command=None,
+    agent=None,
+    **why,
+):
     why = why or {"decision_reason": "Path is outside allowed working directories"}
+    asking.append(request_id)
     say(
         type="control_request",
         request_id=request_id,
         request={
+            **({"agent_id": agent} if agent else {}),
             "subtype": "can_use_tool",
             "tool_name": tool,
             "input": {"command": command} if command else {"file_path": path},
@@ -66,8 +80,44 @@ def ask(request_id, offers=None, tool="Write", path="/elsewhere/a.txt", command=
         },
     )
     with arrived:
-        arrived.wait_for(lambda: request_id in decisions or stopped.is_set())
+        arrived.wait_for(lambda: request_id in decisions or request_id not in asking)
+        if request_id in asking:
+            asking.remove(request_id)
     return decisions.get(request_id)
+
+
+def ask_all(paths):
+    """Ask for every path at once, as Claude does for several tools in one step."""
+    answers = {}
+
+    def one(path):
+        answers[path] = ask(path, tool="Read", path=path)
+
+    threads = [threading.Thread(target=one, args=(path,)) for path in paths]
+    for path, thread in zip(paths, threads):
+        thread.start()
+        while path not in asking:
+            time.sleep(0.001)
+    for thread in threads:
+        thread.join()
+    return {path: answers[path] and answers[path]["behavior"] for path in paths}
+
+
+def ask_behind(path):
+    """A subagent in the background. When it is done, Claude goes on by itself."""
+    decision = ask(path, tool="Read", path=path, agent="a1")
+    if decision is not None:
+        say(type="assistant", message={"content": []})
+        finish(f"{path}: {decision['behavior']}")
+
+
+def take_back(request_ids):
+    """Cancel questions. Claude names each of them, also when it is interrupted."""
+    with arrived:
+        for request_id in request_ids:
+            asking.remove(request_id)
+            say(type="control_cancel_request", request_id=request_id)
+        arrived.notify_all()
 
 
 def turn(text):
@@ -92,6 +142,24 @@ def turn(text):
         if decision is None:
             return finish(None, "error_during_execution")
         return finish(json.dumps(decision))
+    if word == "several":
+        # several <paths>: a question for each, all open at the same time
+        answers = ask_all(rest.split())
+        if None in answers.values():
+            return finish(None, "error_during_execution")
+        return finish(json.dumps(answers))
+    if word == "behind":
+        # behind <path> [more words]: the question comes from the background
+        path, _, more = rest.partition(" ")
+        threading.Thread(target=ask_behind, args=(path,)).start()
+        while path not in asking:
+            time.sleep(0.001)
+        return turn(more) if more else finish("started")
+    if word == "withdraw":
+        # withdraw <paths>: asks for all, and takes the first question back by itself
+        paths = rest.split()
+        threading.Timer(0.3, take_back, args=(paths[:1],)).start()
+        return finish(json.dumps(ask_all(paths)))
     if word == "because":
         # because <tool> <path> <json: why>
         tool, path, why = rest.split(" ", 2)
@@ -162,6 +230,9 @@ for line in sys.stdin.buffer:
             response = message["response"]
             decisions[response["request_id"]] = response.get("response")
         elif message["request"]["subtype"] == "interrupt":
+            take_back(list(asking))
+            answer = {"subtype": "success", "request_id": message["request_id"]}
+            say(type="control_response", response=answer)
             stopped.set()
         arrived.notify_all()
 with arrived:

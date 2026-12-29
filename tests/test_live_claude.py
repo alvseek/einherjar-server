@@ -48,6 +48,10 @@ def start(cwd: Path, *options: str) -> tuple[OpenClaude, Patient]:
     return OpenClaude(argv, cwd=str(cwd), env=ENV, listener=heard), heard
 
 
+def _answer(keeper: Keeper, asked: dict, allow: bool) -> dict:
+    return keeper.handle({"do": "answer", "question": asked["id"], "allow": allow})[0]
+
+
 def test_messages_interrupting_and_a_new_session(tmp_path) -> None:
     claude, heard = start(tmp_path, "--tools", "Bash", "--allowedTools", "Bash(sleep *)")
     try:
@@ -90,7 +94,7 @@ def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp
         asked = turn(f"Write the word b to {there / 'one.txt'} with the Write tool.")
         assert (asked["event"], [Path(each) for each in asked["folders"]]) == ("question", [there])
         assert not (there / "one.txt").exists()
-        assert keeper.handle({"do": "answer", "allow": True})[0]["event"] == "reply"
+        assert _answer(keeper, asked, True)["event"] == "reply"
         again = turn(f"Write the word c to {there / 'two.txt'} with the Write tool.")
         assert again["event"] == "reply"
         assert (there / "two.txt").exists()
@@ -99,6 +103,79 @@ def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp
         instead = {"do": "turn", "prompt": "Never mind. Reply with just HELLO.", "interrupt": True}
         assert "HELLO" in keeper.handle(instead)[0]["text"]
         assert keeper.worker.state == "waiting"
+    finally:
+        keeper.handle({"do": "kill"})
+
+
+@pytest.mark.parametrize("is_stopped", [False, True])
+def test_several_questions_in_one_step_are_each_answered_as_shown(tmp_path, is_stopped) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    secrets = {"one.txt": "PLUM-1", "two.txt": "PEAR-2", "three.txt": "FIG-3"}
+    for name, secret in secrets.items():
+        (there / name).write_text(secret, encoding="utf-8")
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(here), "spawn")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False)]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    keeper = Keeper(worker, Start([*argv, "--session-id", ref], str(here), ENV, ref, "spawn"))
+    files = " ; ".join(f"Read {there / name}" for name in secrets)
+    push = f'git -C "{there.as_posix()}" push origin main'
+    prompt = (
+        f"In ONE step, as four parallel tool calls, do: {files} ; Bash `{push}`. Do not wait "
+        "between them, and try nothing else when one is refused. Then reply with what each file "
+        "contains, or REFUSED."
+    )
+    try:
+        asked = keeper.handle({"do": "turn", "prompt": prompt})[0]
+        deadline = time.monotonic() + 20
+        while len(keeper._questions) < 3 and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert len(keeper._questions) == 3
+        if is_stopped:
+            assert keeper.handle({"do": "stop"})[0]["event"] == "interrupted"
+            assert (keeper.worker.state, keeper._questions) == ("waiting", [])
+            assert _answer(keeper, asked, True)["event"] == "refused"
+            return
+        seen = []
+        while asked["event"] == "question":
+            seen.append(asked["text"])
+            asked = _answer(keeper, asked, allow="two.txt" in asked["text"])
+        assert len(seen) == 4
+        assert push in seen[-1]
+        # Only the file that got the yes was read.
+        assert [secret in asked["text"] for secret in secrets.values()] == [False, True, False]
+        assert keeper.worker.state == "waiting"
+    finally:
+        keeper.handle({"do": "kill"})
+
+
+def test_a_question_from_the_background_stays_open_after_the_reply(tmp_path) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    (there / "one.txt").write_text("PLUM-1", encoding="utf-8")
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(here), "spawn")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False)]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    keeper = Keeper(worker, Start([*argv, "--session-id", ref], str(here), ENV, ref, "spawn"))
+    prompt = (
+        "Start ONE Agent (general-purpose) with run_in_background true and this prompt: 'Read "
+        f"{there / 'one.txt'} with the Read tool and report its content.' Then run Bash `sleep 8` "
+        "in the foreground yourself, then reply DONE and end your turn."
+    )
+    try:
+        asked = keeper.handle({"do": "turn", "prompt": prompt})[0]
+        assert asked["event"] == "question"
+        deadline = time.monotonic() + 40
+        while keeper._undelivered is None and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert keeper.handle({"do": "wait"})[0]["event"] == "reply"
+        assert keeper.worker.question["id"] == asked["id"]
+        assert keeper.handle({"do": "stop"})[0]["event"] == "interrupted"
+        assert (keeper.worker.state, keeper.worker.question) == ("waiting", None)
     finally:
         keeper.handle({"do": "kill"})
 
@@ -163,8 +240,9 @@ def test_closing_an_agent_pushes_its_own_work_only(tmp_path, is_refused) -> None
         assert keeper.handle({"do": "turn", "prompt": said})[0]["event"] == "reply"
         # The rule still holds: outside the wrap-up the same push is a question.
         push = f'Run exactly this Bash command: git -C "{app.as_posix()}" push origin main'
-        assert keeper.handle({"do": "turn", "prompt": push})[0]["event"] == "question"
-        assert keeper.handle({"do": "answer", "allow": False})[0]["event"] == "reply"
+        asked = keeper.handle({"do": "turn", "prompt": push})[0]
+        assert asked["event"] == "question"
+        assert _answer(keeper, asked, False)["event"] == "reply"
         answer = keeper.handle({"do": "close"})[0]
         print(answer)
         tracked = git(app, "ls-files").splitlines()
