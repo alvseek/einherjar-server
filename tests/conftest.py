@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import os
+import sys
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path
 from typing import Callable
 
@@ -28,6 +29,20 @@ CONTENT_ROOT = Path(
         str(Path(__file__).resolve().parents[1] / "agent-memory-fleet"),
     )
 )
+
+
+@pytest.fixture(autouse=True)
+def no_real_claude(isolated_config: None, monkeypatch: pytest.MonkeyPatch):
+    """A worker opened by a test is the stand-in, and none is left open after the test."""
+    from einherjar_cli.keeper import link, records, turns
+
+    fake = [sys.executable, str(Path(__file__).with_name("fake_claude.py"))]
+    monkeypatch.setattr(turns, "resolve_worker_command", lambda argv: [*fake, *argv[1:]])
+    yield
+    for worker in records.open_workers():
+        if worker.pid != os.getpid():
+            with suppress(link.NotReachable):
+                link.call(worker.keeper, worker.key, {"do": "kill"})
 
 
 @pytest.fixture(autouse=True)

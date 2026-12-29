@@ -1,0 +1,196 @@
+"""The commands for open workers, through real keepers and the stand-in for Claude."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from test_cli import SETTINGS, FakeRegistry
+
+from einherjar_cli.cli import answer, ask, build_parser, spawn, wrap_up
+from einherjar_cli.keeper import commands, link, records
+from einherjar_cli.state.pending import PendingBuffer
+
+EPISODE = "mcp__munnin__prepend_episode_entry"
+
+
+class Shell:
+    """What the commands print and leave in the registry."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.registry = FakeRegistry()
+        self.common = dict(registry=self.registry, buffer=PendingBuffer(tmp_path / "p.jsonl"))
+        self.code = None
+        self.out = self.err = ""
+
+    async def _run(self, command, *args, **options) -> Shell:
+        out, err = io.StringIO(), io.StringIO()
+        self.code = await command(*args, out=out, err=err, **self.common, **options)
+        self.out, self.err = out.getvalue(), err.getvalue()
+        return self
+
+    async def spawn(self, prompt: str, **options) -> str:
+        await self._run(spawn, prompt=prompt, settings=SETTINGS, **options)
+        return self.ref
+
+    async def ask(self, target: str, prompt: str, **options) -> Shell:
+        return await self._run(ask, target, prompt=prompt, settings=SETTINGS, **options)
+
+    async def wrap_up(self, ref: str) -> Shell:
+        return await self._run(wrap_up, ref, settings=SETTINGS)
+
+    async def do(self, *line: str) -> Shell:
+        """A command as typed."""
+        args = build_parser().parse_args(line)
+        if args.command in commands.ANSWERS:
+            return await self._run(answer, args.ref, args)
+        out, err = io.StringIO(), io.StringIO()
+        self.code = await asyncio.to_thread(commands.run, args, out=out, err=err)
+        self.out, self.err = out.getvalue(), err.getvalue()
+        return self
+
+    @property
+    def ref(self) -> str:
+        return self.out.splitlines()[0].removeprefix("ref:").strip()
+
+    @property
+    def reply(self) -> str:
+        return self.out.split("-" * 60 + "\n", 1)[1].rstrip("\n")
+
+
+@pytest_asyncio.fixture
+async def shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("EINHERJAR_PLATFORM", "claude")
+    monkeypatch.chdir(tmp_path)
+    yield Shell(tmp_path)
+    # A test that fails in the middle of a job would wait for that job.
+    for worker in records.open_workers():
+        with suppress(link.NotReachable):
+            link.call(worker.keeper, worker.key, {"do": "kill"})
+
+
+async def working(ref: str) -> None:
+    deadline = time.monotonic() + 10
+    while getattr(records.find_open(ref), "state", None) != "working":
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.02)
+
+
+async def test_a_worker_stays_open_for_the_next_message(shell: Shell) -> None:
+    ref = await shell.spawn("remember", theme="look-up")
+    first = records.find_open(ref)
+    assert (first.kind, first.task, first.state) == ("spawn", "look-up", "waiting")
+    await shell.ask(ref, "heard")
+    assert json.loads(shell.reply) == ["remember", "heard"]
+    assert records.find_open(ref).pid == first.pid
+    assert [update[1] for update in shell.registry.updated] == ["completed", "completed"]
+
+
+async def test_an_agent_awakens_and_is_an_ask_worker(shell: Shell) -> None:
+    await shell.ask("Backend Django", "fix it")
+    worker = records.find_open(shell.ref)
+    assert (worker.kind, worker.unsaved) == ("ask", True)
+    assert "AWAKEN AS THE BACKEND-DJANGO AGENT" in shell.reply
+
+
+async def test_a_busy_worker_refuses_and_can_be_redirected(shell: Shell, tmp_path: Path) -> None:
+    ref = await shell.spawn("hello")
+    other = Shell(tmp_path)
+    first = asyncio.create_task(other.ask(ref, "long job", theme="login fix"))
+    await working(ref)
+    await shell.ask(ref, "hello")
+    assert (shell.code, shell.err.splitlines()[0]) == (1, "this worker is working: login fix")
+    await shell.ask(ref, "heard", interrupt=True)
+    assert json.loads(shell.reply) == ["hello", "long job", "heard"]
+    await first
+    assert "interrupted" in other.out
+
+
+async def test_stop_all_reaches_every_worker_and_leaves_them_open(shell: Shell, tmp_path) -> None:
+    refs = [await shell.spawn("hello") for _ in range(2)]
+    jobs = [asyncio.create_task(Shell(tmp_path).ask(ref, "long job")) for ref in refs]
+    for ref in refs:
+        await working(ref)
+    await shell.do("stop", "--all")
+    assert shell.code == 0
+    assert shell.out.count("interrupted") == 2
+    await asyncio.gather(*jobs)
+    assert {worker.state for worker in records.open_workers()} == {"waiting"}
+    assert (await shell.do("stop")).code == 1
+
+
+async def test_a_question_is_answered_by_command(shell: Shell) -> None:
+    ref = await shell.spawn("ask")
+    assert "Write: /elsewhere/a.txt" in shell.out
+    assert f"einherjar allow {ref}" in shell.out
+    await shell.do("workers")
+    assert "asks: Write: /elsewhere/a.txt" in shell.out
+    assert (await shell.do("ask-user", ref)).code == 0
+    assert records.find_open(ref).with_user
+    await shell.do("allow", ref)
+    assert json.loads(shell.reply)["behavior"] == "allow"
+    await shell.ask(ref, "ask")
+    await shell.do("deny", ref, "not there")
+    assert json.loads(shell.reply)["message"] == "not there"
+    assert (await shell.do("allow", ref)).code == 1
+
+
+async def test_a_worker_moves_with_its_conversation(shell: Shell, tmp_path: Path) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    ref = await shell.spawn("where", folder=str(here))
+    assert Path(shell.reply.lower()) == Path(str(here).lower())
+    first = records.find_open(ref)
+    await shell.ask(ref, "where", folder=str(there))
+    assert Path(shell.reply.lower()) == Path(str(there).lower())
+    moved = records.find_open(ref)
+    assert (moved.pid != first.pid, moved.kind) == (True, "spawn")
+    await shell.ask(ref, "args")
+    assert json.loads(shell.reply)[-1:] != [] and "--resume" in json.loads(shell.reply)
+    assert (await shell.ask(ref, "hello", folder=str(tmp_path / "missing"))).code == 1
+
+
+async def test_a_closed_worker_opens_again_as_it_was(shell: Shell, tmp_path: Path) -> None:
+    here = tmp_path / "here"
+    here.mkdir()
+    ref = await shell.spawn("hello", folder=str(here), model="sonnet")
+    assert (await shell.do("close-worker", ref)).out == "closed\n"
+    assert records.find_open(ref) is None
+    await shell.do("workers")
+    assert "closed" in shell.out and ref in shell.out
+    await shell.ask(ref, "args")
+    args = json.loads(shell.reply)
+    assert args[args.index("--model") + 1] == "sonnet"
+    assert Path(records.find_open(ref).folder) == here
+
+
+async def test_closing_an_agent_that_cannot_save(shell: Shell) -> None:
+    await shell.ask("mentor", "hello")
+    ref = shell.ref
+    await shell.do("close-worker", ref)
+    assert (shell.code, "it stays open" in shell.err) == (1, True)
+    await shell.do("close-worker", ref, "--no-save")
+    assert (shell.code, shell.out) == (0, "closed, not saved\n")
+    await shell.do("close-worker", ref)
+    assert (shell.code, f"einherjar wrap-up {ref}" in shell.err) == (1, True)
+    await shell.wrap_up(ref)
+    assert records.find_open(ref).kind == "ask"
+
+
+async def test_only_an_agent_can_wrap_up(shell: Shell) -> None:
+    ref = await shell.spawn("hello")
+    assert (await shell.wrap_up(ref)).code == 1
+    assert "no memory to save to" in shell.err
+
+
+async def test_an_opencode_worker_has_neither_folder_nor_interrupt(shell: Shell) -> None:
+    for option in ({"folder": "."}, {"interrupt": True}):
+        assert (await shell.ask("ses_abc", "hello", **option)).code == 1
+        assert "--folder and --interrupt" in shell.err

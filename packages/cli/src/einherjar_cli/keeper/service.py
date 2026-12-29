@@ -106,7 +106,6 @@ class Keeper:
             if request.get("new_session"):
                 self._begin("a new session")
                 self._await(lambda: self._claude.send("/clear"))
-                self._set(unsaved=False)
             answer = self._work(request["prompt"], request.get("task") or self.worker.task)
         if earlier and answer["event"] in ("reply", "question"):
             answer = {**answer, "earlier": earlier.get("text", "")}
@@ -162,7 +161,7 @@ class Keeper:
         with self._changed:
             if self._is_busy:
                 return self._busy()
-            if request.get("save", True) and self._must_save:
+            if request.get("save", True) and self.worker.unsaved:
                 answer = self._wrap()
                 if answer["event"] != "saved":
                     return answer
@@ -183,10 +182,6 @@ class Keeper:
     @property
     def _is_busy(self) -> bool:
         return self.worker.state in ("working", "asking")
-
-    @property
-    def _must_save(self) -> bool:
-        return self.worker.kind == "ask" and self.worker.unsaved
 
     def _begin(self, task: str | None = None) -> None:
         self._has_tried_to_save = False
@@ -245,7 +240,9 @@ class Keeper:
                 changes["session_ref"] = reply.session_ref
             if self._wrapping_since is None:
                 changes["last_work"] = self._now()
-                changes["unsaved"] = self.worker.unsaved or not reply.is_error
+                # Only an agent has a memory that its work could be missing from.
+                is_new = self.worker.kind == "ask" and not reply.is_error
+                changes["unsaved"] = self.worker.unsaved or is_new
             elif not reply.is_error and EPISODE_WRITES.intersection(reply.done):
                 changes["unsaved"] = False
             self._wrapping_since = None
@@ -297,7 +294,7 @@ class Keeper:
             if idle >= self._close_after:
                 self._shut("closed")
             elif idle >= self._save_after and not self._has_tried_to_save:
-                if not self._must_save:
+                if not self.worker.unsaved:
                     return
                 self._has_tried_to_save = True
                 threading.Thread(target=self._save_and_close, daemon=True).start()
@@ -368,7 +365,7 @@ class Keeper:
                     folder=worker.folder,
                     kind=worker.kind,
                     task=worker.task,
-                    unsaved=worker.unsaved and worker.kind == "ask",
+                    unsaved=worker.unsaved,
                     model=start.model,
                     effort=start.effort,
                     last_work=worker.last_work,

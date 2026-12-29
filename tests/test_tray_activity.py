@@ -173,7 +173,7 @@ def test_startup_coalesces_and_retries_after_helper_exit(tmp_path, monkeypatch):
     now = 100
     launched = []
     monkeypatch.setattr(windows, "shell_available", lambda: True)
-    monkeypatch.setattr(windows, "_launch", lambda root: launched.append(root) or True)
+    monkeypatch.setattr(windows, "launch_hidden", lambda *given: launched.append(given[-1]) or True)
     monkeypatch.setattr(windows.time, "monotonic", lambda: now)
 
     windows.ensure_helper(tmp_path)

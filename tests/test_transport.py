@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from einherjar_cli.keeper.claude import OPEN_OPTIONS
 from einherjar_cli.transport.adapters import (
     OPENCODE_DEFAULT_MODEL,
     PlatformError,
@@ -14,24 +16,60 @@ from einherjar_cli.transport.adapters import (
     argv_for,
     create_session,
     detect_platform,
+    open_argv,
     platform_for_ref,
     resolve_effort,
     resolve_model,
     run_turn,
 )
+from einherjar_cli.transport.limits import LimitsError
 
 UUID = "3f8a2b1c-9d4e-4f7a-8e2b-5c6d9a1b4e7f"
 
 
-def test_claude_new_uses_session_id() -> None:
-    argv = argv_for(TurnRequest("claude", "new", UUID, "hello", "sonnet"))
-    assert argv == ["claude", "--print", "--session-id", UUID, "--model", "sonnet", "hello"]
+def opened(request: TurnRequest, tmp_path: Path) -> list[str]:
+    """The options after those that keep Claude open, up to the worker's limits."""
+    argv = open_argv(request, tmp_path, tmp_path)
+    assert argv[: len(OPEN_OPTIONS) + 1] == ["claude", *OPEN_OPTIONS]
     assert "--dangerously-skip-permissions" not in argv
+    assert request.prompt not in argv
+    return argv[len(OPEN_OPTIONS) + 1 : argv.index("--permission-mode")]
 
 
-def test_claude_resume_uses_resume() -> None:
-    argv = argv_for(TurnRequest("claude", "resume", UUID, "hello"))
-    assert argv == ["claude", "--print", "--resume", UUID, "hello"]
+def test_claude_new_uses_session_id(tmp_path: Path) -> None:
+    request = TurnRequest("claude", "new", UUID, "hello", "sonnet")
+    assert opened(request, tmp_path) == ["--session-id", UUID, "--model", "sonnet"]
+
+
+def test_claude_resume_uses_resume(tmp_path: Path) -> None:
+    assert opened(TurnRequest("claude", "resume", UUID, "hello"), tmp_path) == ["--resume", UUID]
+
+
+@pytest.mark.parametrize("kind,may_save", [("ask", True), ("spawn", False), ("shared", False)])
+def test_the_limits_of_an_ordinary_worker(kind: str, may_save: bool, tmp_path: Path) -> None:
+    argv = open_argv(TurnRequest("claude", "new", UUID, "hello", kind=kind), tmp_path, tmp_path)
+    limits = argv[argv.index("--permission-mode") :]
+    assert limits[:2] == ["--permission-mode", "auto"]
+    rules = json.loads(limits[limits.index("--settings") + 1])["permissions"]["ask"]
+    for rule in ("Bash(git push *)", "PowerShell(git push *)", "Bash(git * push *)", "Bash(rm *)"):
+        assert rule in rules
+    allowed = limits[limits.index("--allowedTools") + 1].split(",") if may_save else []
+    assert ("mcp__munnin__create_episode" in allowed) == may_save
+    assert not [tool for tool in allowed if "delete" in tool or "archive" in tool]
+
+
+def test_a_project_can_have_its_own_list(tmp_path: Path) -> None:
+    (tmp_path / ".einherjar.json").write_text('{"askFirst": ["make deploy"]}', encoding="utf-8")
+    argv = open_argv(TurnRequest("claude", "new", UUID, "hello"), tmp_path, tmp_path)
+    rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]["ask"]
+    assert rules == ["Bash(make deploy)", "PowerShell(make deploy)"]
+
+
+@pytest.mark.parametrize("text", ["{", "[]", '{"askFirst": "git push"}', '{"askFirst": [""]}'])
+def test_a_list_that_cannot_be_used_is_refused(text: str, tmp_path: Path) -> None:
+    (tmp_path / ".einherjar.json").write_text(text, encoding="utf-8")
+    with pytest.raises(LimitsError, match="einherjar.json"):
+        open_argv(TurnRequest("claude", "new", UUID, "hello"), tmp_path, tmp_path)
 
 
 def test_opencode_new_and_resume_are_the_same_call() -> None:
@@ -112,32 +150,23 @@ def test_opencode_names_the_fleet_model_when_none_is_given() -> None:
     assert argv[argv.index("--model") + 1] == OPENCODE_DEFAULT_MODEL
 
 
-def test_claude_keeps_its_own_default_model() -> None:
+def test_claude_keeps_its_own_default_model(tmp_path: Path) -> None:
     assert resolve_model("claude", None, {}) is None
-    assert "--model" not in argv_for(TurnRequest("claude", "new", UUID, "hello"))
+    assert "--model" not in opened(TurnRequest("claude", "new", UUID, "hello"), tmp_path)
 
 
-def test_claude_carries_an_effort_level() -> None:
+def test_claude_carries_an_effort_level(tmp_path: Path) -> None:
     """Effort rides beside the model: a target keeps its default model and still asks for more."""
-    new = argv_for(TurnRequest("claude", "new", UUID, "hello", "sonnet", "high"))
-    assert new == [
-        "claude",
-        "--print",
-        "--session-id",
-        UUID,
-        "--model",
-        "sonnet",
-        "--effort",
-        "high",
-        "hello",
-    ]
-    resumed = argv_for(TurnRequest("claude", "resume", UUID, "hello", effort="xhigh"))
-    assert resumed == ["claude", "--print", "--resume", UUID, "--effort", "xhigh", "hello"]
+    new = opened(TurnRequest("claude", "new", UUID, "hello", "sonnet", "high"), tmp_path)
+    assert new == ["--session-id", UUID, "--model", "sonnet", "--effort", "high"]
+    resumed = opened(TurnRequest("claude", "resume", UUID, "hello", effort="xhigh"), tmp_path)
+    assert resumed == ["--resume", UUID, "--effort", "xhigh"]
 
 
-def test_no_effort_leaves_the_claude_command_unchanged() -> None:
+def test_no_effort_leaves_the_claude_command_unchanged(tmp_path: Path) -> None:
     assert resolve_effort("claude", None) is None
-    assert "--effort" not in argv_for(TurnRequest("claude", "new", UUID, "hello", "sonnet"))
+    request = TurnRequest("claude", "new", UUID, "hello", "sonnet")
+    assert "--effort" not in open_argv(request, tmp_path, tmp_path)
 
 
 @pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max", "a-level-from-later"])

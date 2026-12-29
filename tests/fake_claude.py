@@ -10,6 +10,17 @@ session = next(
     (sys.argv[i + 1] for i, a in enumerate(sys.argv) if a in ("--session-id", "--resume")), "none"
 )
 heard = []
+
+
+def content(option):
+    if option not in sys.argv:
+        return None
+    with open(sys.argv[sys.argv.index(option) + 1], "rb") as file:
+        return file.read().decode()
+
+
+# Read at the start, as Claude Code does.
+files = {"system": content("--system-prompt-file"), "mcp": content("--mcp-config")}
 decisions = {}
 arrived = threading.Condition()
 stopped = threading.Event()
@@ -88,6 +99,8 @@ def turn(text):
         return finish(os.getcwd())
     if word == "args":
         return finish(json.dumps(sys.argv[1:]))
+    if word == "files":
+        return finish(json.dumps({**files, "mcp": json.loads(files["mcp"] or "null")}))
     if word == "heard":
         return finish(json.dumps(heard))
     if word == "fail":

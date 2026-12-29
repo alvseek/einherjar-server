@@ -1,7 +1,8 @@
-"""The two transport arms, ported from the bash fleet with their argv asserted one for one.
+"""The two transport arms.
 
-A turn is a blocking child process in the project directory: prompt in, final text on stdout.
-Parallel execution and completion notification belong to the invoking platform's task tool.
+An OpenCode turn is a blocking child process in the project directory: prompt in, final text on
+stdout. A Claude Code worker stays open in a keeper, and a turn is one message to it. Parallel
+execution and completion notification belong to the invoking platform's task tool.
 """
 
 from __future__ import annotations
@@ -11,12 +12,13 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal, Mapping
 
-from einherjar_cli.transport.worker import WorkerDefinition, worker_options, write_worker_files
+from einherjar_cli.keeper.claude import OPEN_OPTIONS
+from einherjar_cli.transport.limits import limit_options
+from einherjar_cli.transport.worker import WorkerDefinition, worker_options
 
 Mode = Literal["new", "resume"]
 
@@ -40,6 +42,14 @@ class TurnRequest:
     model: str | None = None
     effort: str | None = None
     worker: WorkerDefinition | None = None
+    #: What follows is for Claude Code workers only.
+    folder: str | None = None
+    kind: str = "spawn"
+    task: str = ""
+    #: Take the place of what the worker is doing, instead of being refused.
+    interrupt: bool = False
+    #: ``turn``, or ``save`` for a wrap-up, which brings its own prompt.
+    action: str = "turn"
 
 
 def detect_platform(env: Mapping[str, str] | None = None) -> str:
@@ -140,41 +150,44 @@ def refuse_worker_platform(platform: str) -> None:
         )
 
 
-def argv_for(request: TurnRequest, worker_files: Path | None = None) -> list[str]:
-    """The exact command line for one turn. This is the whole platform-specific surface.
+def refuse_other_platform(platform: str) -> None:
+    if platform != "claude":
+        raise PlatformError(
+            f"--folder and --interrupt apply to Claude Code workers only, and this target is "
+            f"{platform}: it runs in the current folder and cannot be interrupted."
+        )
 
-    A worker turn also needs the directory that holds its files. Its prompt is not on the command
-    line: several of its options take any number of values and would swallow it.
-    """
-    if request.platform not in ("opencode", "claude"):
+
+def argv_for(request: TurnRequest) -> list[str]:
+    """The exact command line for one OpenCode turn."""
+    if request.platform != "opencode":
         raise ValueError(f"unknown platform {request.platform!r}: expected 'claude' or 'opencode'")
-    effort = resolve_effort(request.platform, request.effort)
+    resolve_effort(request.platform, request.effort)
     if request.worker is not None:
         refuse_worker_platform(request.platform)
-    if request.platform == "opencode":
-        # --auto is what makes a non-interactive run possible: a permission prompt has nobody to
-        # answer it, so anything not explicitly denied is approved.
-        argv = ["opencode", "run", "--session", request.session_ref, "--auto"]
-        if request.model:
-            argv += ["--model", request.model]
-        return argv + [request.prompt]
+    # --auto is what makes a non-interactive run possible: a permission prompt has nobody to
+    # answer it, so anything not explicitly denied is approved.
+    argv = ["opencode", "run", "--session", request.session_ref, "--auto"]
+    if request.model:
+        argv += ["--model", request.model]
+    return argv + [request.prompt]
 
-    if request.platform == "claude":
-        argv = ["claude", "--print"]
-        argv += (
-            ["--session-id", request.session_ref]
-            if request.mode == "new"
-            else ["--resume", request.session_ref]
-        )
-        if request.model:
-            argv += ["--model", request.model]
-        if effort is not None:
-            argv += ["--effort", effort]
-        if request.worker is not None:
-            if worker_files is None:
-                raise ValueError("a worker turn needs the directory of its files")
-            return argv + worker_options(request.worker, worker_files)
-        return argv + [request.prompt]
+
+def open_argv(request: TurnRequest, folder: Path, worker_files: Path) -> list[str]:
+    """The exact command line that opens a Claude Code worker. Its messages come later.
+
+    ``worker_files`` is the directory that holds the files of a worker definition.
+    """
+    argv = ["claude", *OPEN_OPTIONS]
+    argv += ["--session-id" if request.mode == "new" else "--resume", request.session_ref]
+    if request.model:
+        argv += ["--model", request.model]
+    effort = resolve_effort(request.platform, request.effort)
+    if effort is not None:
+        argv += ["--effort", effort]
+    if request.worker is not None:
+        return argv + worker_options(request.worker, worker_files)
+    return argv + limit_options(folder, may_save=request.kind == "ask")
 
 
 def resolve_command(argv: list[str]) -> list[str]:
@@ -195,7 +208,7 @@ def resolve_command(argv: list[str]) -> list[str]:
 
 
 def resolve_worker_command(argv: list[str]) -> list[str]:
-    """The argv for a worker turn, which never goes through a command interpreter.
+    """The argv for a worker, which never goes through a command interpreter.
 
     Permission rules hold quotes, parentheses and percent signs, and ``cmd.exe`` would reinterpret
     them. npm's shim only starts the native executable next to it, so that one is started directly.
@@ -206,32 +219,10 @@ def resolve_worker_command(argv: list[str]) -> list[str]:
     native = Path(found).parent / "node_modules/@anthropic-ai/claude-code/bin/claude.exe"
     if not native.is_file():
         raise PlatformError(
-            f"--worker needs Claude Code's native executable, and {found} is a script. "
+            f"a worker needs Claude Code's native executable, and {found} is a script. "
             "Update Claude Code, or put the folder of claude.exe first on PATH."
         )
     return [str(native), *argv[1:]]
-
-
-def _run_worker_turn(
-    request: TurnRequest, runner: Callable[..., subprocess.CompletedProcess]
-) -> subprocess.CompletedProcess:
-    # A connector that outlives the turn can hold a file open on Windows; the turn still counts.
-    with tempfile.TemporaryDirectory(
-        prefix="einherjar-worker-", ignore_cleanup_errors=True
-    ) as name:
-        argv = argv_for(request, Path(name))
-        write_worker_files(request.worker, Path(name))
-        # Bytes, because text mode would rewrite the prompt's line endings on Windows.
-        result = runner(
-            resolve_worker_command(argv), input=request.prompt.encode("utf-8"), capture_output=True
-        )
-    return subprocess.CompletedProcess(
-        result.args, result.returncode, _reply_text(result.stdout), _reply_text(result.stderr)
-    )
-
-
-def _reply_text(output: bytes) -> str:
-    return output.decode("utf-8", errors="replace").replace("\r\n", "\n")
 
 
 def run_turn(
@@ -243,8 +234,10 @@ def run_turn(
 
     stdout carries the reply and stderr the platform's progress lines.
     """
-    if request.worker is not None:
-        return _run_worker_turn(request, runner)
+    if request.platform == "claude":
+        from einherjar_cli.keeper.turns import run_worker_turn
+
+        return run_worker_turn(request)
     return runner(resolve_command(argv_for(request)), capture_output=True, text=True)
 
 

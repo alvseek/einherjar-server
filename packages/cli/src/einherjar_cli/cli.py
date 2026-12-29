@@ -20,6 +20,8 @@ from typing import Callable, TextIO
 
 from einherjar_cli.auth.login import login as run_login
 from einherjar_cli.auth.tokens import TokenStore
+from einherjar_cli.keeper import commands, records
+from einherjar_cli.keeper.turns import WorkerTurn
 from einherjar_cli.parent_warming import warm_parent_during_wait
 from einherjar_cli.registry.client import RegistryClient, RegistryError
 from einherjar_cli.settings import ClientSettings
@@ -35,6 +37,7 @@ from einherjar_cli.transport.adapters import (
     detect_platform,
     is_opencode_session_ref,
     platform_for_ref,
+    refuse_other_platform,
     refuse_worker_platform,
     resolve_effort,
     resolve_model,
@@ -119,7 +122,9 @@ def _worker_for(
 ) -> WorkerDefinition | None:
     """The definition this turn runs from, refusing every use that could not keep its limits."""
     if worker_path is None:
-        if target.platform == "claude" and target.mode == "resume":
+        # A worker that is open has its limits already.
+        is_resume = target.platform == "claude" and target.mode == "resume"
+        if is_resume and records.find_open(target.ref) is None:
             refuse_plain_resume(target.ref)
         return None
     refuse_worker_platform(target.platform)
@@ -216,6 +221,8 @@ async def ask(
     model: str | None = None,
     effort: str | None = None,
     worker: str | None = None,
+    folder: str | None = None,
+    interrupt: bool = False,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -233,6 +240,8 @@ async def ask(
         model=model,
         effort=effort,
         worker=worker,
+        folder=folder,
+        interrupt=interrupt,
         warm_parent=warm_parent,
         settings=settings,
         registry=registry,
@@ -253,6 +262,8 @@ async def _ask(
     model: str | None = None,
     effort: str | None = None,
     worker: str | None = None,
+    folder: str | None = None,
+    interrupt: bool = False,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -264,7 +275,15 @@ async def _ask(
 ) -> int:
     settings = settings or ClientSettings.load()
     buffer = buffer or PendingBuffer()
+    known = records.read_known(target.ref) if target.mode == "resume" else None
+    if known is not None:
+        model = known.model if model is None else model
+        effort = known.effort if effort is None else effort
     try:
+        if folder is not None or interrupt:
+            refuse_other_platform(target.platform)
+        if folder is not None and not Path(folder).is_dir():
+            raise PlatformError(f"--folder is not a folder: {folder}")
         definition = _worker_for(target, domain, worker)
         if definition is not None:
             model = definition.model if model is None else model
@@ -282,14 +301,13 @@ async def _ask(
     except Exception as exc:  # noqa: BLE001 - a corrupt buffer must not block the consult
         print(f"warning: pending rows were left untouched: {exc}", file=err)
 
+    place = Path(folder or (known.folder if known else os.getcwd()))
     row = _row(
         target,
-        project=project or project_name(),
+        project=project or project_name(place if place.is_dir() else None),
         theme=theme,
         domain=domain,
     )
-    stored = await _record(registry, buffer, row, err)
-
     text = _turn_prompt(target, row["domain"], prompt, settings)
     request = TurnRequest(
         platform=target.platform,
@@ -299,12 +317,43 @@ async def _ask(
         model=resolved_model,
         effort=resolved_effort,
         worker=definition,
+        folder=folder,
+        kind=known.kind if known else ("ask" if domain is not None else "spawn"),
+        task=theme,
+        interrupt=interrupt,
     )
+    return await _run(
+        target,
+        row,
+        lambda: runner(request),
+        title=theme,
+        warm_parent=warm_parent,
+        registry=registry,
+        buffer=buffer,
+        out=out,
+        err=err,
+    )
+
+
+async def _run(
+    target: Target,
+    row: dict,
+    turn: Callable[[], subprocess.CompletedProcess],
+    *,
+    title: str = "",
+    warm_parent: bool = False,
+    registry: RegistryClient,
+    buffer: PendingBuffer,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    """Record one turn, wait for it, and print what came of it."""
+    stored = await _record(registry, buffer, row, err)
     started = datetime.now(timezone.utc).astimezone()
     try:
-        await asyncio.to_thread(ensure_session, target, theme)
+        await asyncio.to_thread(ensure_session, target, title)
         with worker_tray_wait() as report, warm_parent_during_wait(warm_parent, report):
-            result = await asyncio.to_thread(runner, request)
+            result = await asyncio.to_thread(turn)
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
         await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
         print(f"the turn could not start: {exc}", file=err)
@@ -318,8 +367,13 @@ async def _ask(
         return 1
 
     await _close_turn(registry, buffer, stored, row, err, "completed")
+    if isinstance(result, WorkerTurn) and result.event != "reply":
+        print(commands.describe(target.ref, result), file=out)
+        return 0
 
     answer = result.stdout or ""
+    if isinstance(result, WorkerTurn) and result.answer.get("earlier"):
+        answer = f"(Said earlier, by itself:)\n{result.answer['earlier']}\n\n{answer}"
     output = append_reply(target.ref, answer)
     finished = datetime.now(timezone.utc).astimezone()
     usage = await asyncio.to_thread(read_context_usage, target.ref)
@@ -362,6 +416,13 @@ async def wrap_up(
         )
         return 1
     target = Target(platform, "resume", ref)
+    known = records.read_known(ref)
+    if known is not None and known.kind != "ask":
+        print(
+            f"session {ref} was not started as an agent (`ask`), so it has no memory to save to",
+            file=err,
+        )
+        return 1
     try:
         _worker_for(target, None, None)
     except WorkerError as exc:
@@ -377,7 +438,9 @@ async def wrap_up(
     try:
         result = await asyncio.to_thread(
             runner,
-            TurnRequest(target.platform, "resume", target.ref, WRAP_PROMPT, None),
+            TurnRequest(
+                target.platform, "resume", target.ref, WRAP_PROMPT, action="save", kind="ask"
+            ),
         )
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
         await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
@@ -499,6 +562,7 @@ async def spawn(
     model: str | None = None,
     effort: str | None = None,
     worker: str | None = None,
+    folder: str | None = None,
     warm_parent: bool = False,
     settings: ClientSettings | None = None,
     registry: RegistryClient,
@@ -517,6 +581,7 @@ async def spawn(
         model=model,
         effort=effort,
         worker=worker,
+        folder=folder,
         warm_parent=warm_parent,
         settings=settings,
         registry=registry,
@@ -526,6 +591,33 @@ async def spawn(
         err=err,
     )
     return await _ask(target, None, runner=runner, **options)
+
+
+async def answer(
+    ref: str,
+    args: argparse.Namespace,
+    *,
+    registry: RegistryClient,
+    buffer: PendingBuffer | None = None,
+    out: TextIO = sys.stdout,
+    err: TextIO = sys.stderr,
+) -> int:
+    """``allow``, ``deny`` and ``wait``: each goes on waiting for an open worker."""
+    worker = records.find_open(ref)
+    if worker is None:
+        print(f"no open worker has the session ref {ref}; see `einherjar workers`", file=err)
+        return 1
+    target = Target("claude", "resume", worker.session_ref)
+    row = _row(target, project=project_name(Path(worker.folder)), theme=worker.task, domain=None)
+    return await _run(
+        target,
+        row,
+        lambda: commands.answer_worker(worker, args),
+        registry=registry,
+        buffer=buffer or PendingBuffer(),
+        out=out,
+        err=err,
+    )
 
 
 async def result(
@@ -573,6 +665,10 @@ def build_parser() -> argparse.ArgumentParser:
     ask_p.add_argument(
         "--worker", metavar="FILE", help="resume a Claude Code session from a worker definition"
     )
+    ask_p.add_argument("--folder", help="the folder to work in; moves an open Claude Code worker")
+    ask_p.add_argument(
+        "--interrupt", action="store_true", help="take the place of what the worker is doing"
+    )
     ask_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     spawn_p = sub.add_parser("spawn", help="start a fresh session without fleet awakening")
@@ -585,6 +681,7 @@ def build_parser() -> argparse.ArgumentParser:
     spawn_p.add_argument(
         "--worker", metavar="FILE", help="start Claude Code from a worker definition (JSON)"
     )
+    spawn_p.add_argument("--folder", help="the folder to work in; the current one when left out")
     spawn_p.add_argument("--warm-parent", action="store_true", help="warm an eligible parent")
 
     result_p = sub.add_parser("result", help="read a turn's envelope or its whole log")
@@ -596,8 +693,10 @@ def build_parser() -> argparse.ArgumentParser:
     context_p = sub.add_parser("context", help="read the latest measured OpenCode context")
     context_p.add_argument("ref", nargs="?", help="session ref; defaults to this OpenCode session")
 
-    wrap_p = sub.add_parser("wrap-up", help="close a teammate's session")
+    wrap_p = sub.add_parser("wrap-up", help="let a teammate save its memory")
     wrap_p.add_argument("ref")
+
+    commands.add_parsers(sub)
 
     sessions_p = sub.add_parser("sessions", help="list recorded consults")
     sessions_p.add_argument("--project", default=None)
@@ -644,6 +743,9 @@ async def _main(args: argparse.Namespace) -> int:
     if args.command == "result":
         return await result(args.ref, full=args.full)
 
+    if args.command in commands.LOCAL:
+        return await asyncio.to_thread(commands.run, args)
+
     async with RegistryClient(
         base_url=settings.base_url,
         store=store,
@@ -658,10 +760,13 @@ async def _main(args: argparse.Namespace) -> int:
                 model=args.model,
                 effort=args.effort,
                 worker=args.worker,
+                folder=args.folder,
                 warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,
             )
+        if args.command in commands.ANSWERS:
+            return await answer(args.ref, args, registry=registry)
         if args.command == "ask":
             return await ask(
                 args.target,
@@ -670,6 +775,8 @@ async def _main(args: argparse.Namespace) -> int:
                 model=args.model,
                 effort=args.effort,
                 worker=args.worker,
+                folder=args.folder,
+                interrupt=args.interrupt,
                 warm_parent=args.warm_parent,
                 settings=settings,
                 registry=registry,

@@ -1,0 +1,174 @@
+"""The commands for workers that are open: list, stop, answer, close."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from typing import TextIO
+
+from einherjar_cli.keeper import link, records
+from einherjar_cli.keeper.records import OpenWorker
+from einherjar_cli.keeper.turns import WorkerTurn, ask_keeper
+
+#: Commands that need neither the registry nor a sign-in, so that nothing slows a stop down.
+LOCAL = ("workers", "stop", "close-worker", "ask-user")
+#: Commands that go on waiting for the worker, like ``ask``.
+ANSWERS = ("allow", "deny", "wait")
+_LISTED_DAYS = 7
+
+
+def add_parsers(sub) -> None:
+    list_p = sub.add_parser("workers", help="list this machine's Claude Code workers")
+    list_p.add_argument("--json", action="store_true")
+
+    stop_p = sub.add_parser("stop", help="interrupt a worker; it stays open")
+    stop_p.add_argument("ref", nargs="?")
+    stop_p.add_argument("--all", action="store_true", help="interrupt every worker")
+
+    allow_p = sub.add_parser("allow", help="say yes to a worker's question and wait on")
+    allow_p.add_argument("ref")
+    deny_p = sub.add_parser("deny", help="say no to a worker's question and wait on")
+    deny_p.add_argument("ref")
+    deny_p.add_argument("reason", nargs="?", default="")
+    wait_p = sub.add_parser("wait", help="wait for what an open worker says next")
+    wait_p.add_argument("ref")
+
+    user_p = sub.add_parser("ask-user", help="mark a worker's question as brought to the user")
+    user_p.add_argument("ref")
+
+    close_p = sub.add_parser("close-worker", help="save an agent's memory and close its worker")
+    close_p.add_argument("ref")
+    close_p.add_argument("--no-save", action="store_true", help="close without saving")
+
+
+def describe(ref: str, turn: WorkerTurn) -> str:
+    """What came of a message when it was not a reply."""
+    ref = turn.session_ref or ref
+    if turn.event == "question":
+        lines = [
+            f"ref:        {ref}",
+            "status:     asks for permission, and waits",
+            f"question:   {turn.answer['text']}",
+        ]
+        if turn.answer.get("reason"):
+            lines.append(f"reason:     {turn.answer['reason']}")
+        lines += [f"folder:     {folder}" for folder in turn.answer.get("folders", ())]
+        lines.append(f'answer:     einherjar allow {ref}   or   einherjar deny {ref} "<reason>"')
+        return "\n".join(lines)
+    return f"ref:        {ref}\nstatus:     {turn.event}\n{turn.answer.get('text', '')}"
+
+
+def answer_worker(worker: OpenWorker, args: argparse.Namespace) -> WorkerTurn:
+    if args.command == "wait":
+        return ask_keeper(worker, do="wait")
+    reason = getattr(args, "reason", "")
+    return ask_keeper(worker, do="answer", allow=args.command == "allow", reason=reason)
+
+
+def run(args: argparse.Namespace, *, out: TextIO | None = None, err: TextIO | None = None) -> int:
+    out, err = out or sys.stdout, err or sys.stderr
+    if args.command == "workers":
+        return _list(args.json, out)
+    if args.command == "stop":
+        return _stop(args.ref, args.all, out, err)
+    worker = records.find_open(args.ref)
+    if worker is None:
+        known = records.read_known(args.ref)
+        if args.command == "close-worker" and known is not None:
+            if known.unsaved and not args.no_save:
+                print(
+                    f"closed already, but not saved. To save: einherjar wrap-up {args.ref}",
+                    file=err,
+                )
+                return 1
+            print("closed already", file=out)
+            return 0
+        print(f"no open worker has the session ref {args.ref}", file=err)
+        return 1
+    try:
+        if args.command == "ask-user":
+            turn = ask_keeper(worker, do="with_user")
+        else:
+            turn = ask_keeper(worker, do="close", save=not args.no_save)
+    except link.NotReachable as exc:
+        print(str(exc), file=err)
+        return 1
+    if turn.event == "done":
+        return 0
+    if turn.event == "closed":
+        print("closed, not saved" if turn.answer.get("unsaved") else "closed", file=out)
+        return 0
+    if turn.event == "question":
+        print(describe(args.ref, turn), file=out)
+        print("It stays open. Answer it, then close it again.", file=err)
+        return 1
+    if turn.event == "not_saved":
+        print(f"it stays open, because it saved nothing: {turn.answer['text']}", file=err)
+        return 1
+    print(turn.answer.get("text", turn.event), file=err)
+    return 1
+
+
+def _stop(ref: str | None, everyone: bool, out: TextIO, err: TextIO) -> int:
+    if everyone == (ref is not None):
+        print("name one worker, or --all", file=err)
+        return 1
+    workers = records.open_workers() if everyone else [records.find_open(ref)]
+    if workers == [None]:
+        print(f"no open worker has the session ref {ref}", file=err)
+        return 1
+
+    def stop(worker: OpenWorker) -> str | None:
+        try:
+            return ask_keeper(worker, do="stop").event
+        except link.NotReachable as exc:
+            return str(exc)
+
+    failed = 0
+    with ThreadPoolExecutor(max(len(workers), 1)) as pool:
+        for worker, event in zip(workers, pool.map(stop, workers), strict=True):
+            print(f"{worker.session_ref}  {event}  {worker.task}", file=out)
+            failed += event not in ("interrupted", "idle", "ended")
+    return 1 if failed else 0
+
+
+def _list(as_json: bool, out: TextIO) -> int:
+    now = time.time()
+    opened = records.open_workers()
+    refs = {worker.session_ref for worker in opened}
+    closed = [
+        worker
+        for worker in records.known_workers()
+        if worker.session_ref not in refs and now - worker.last_work < _LISTED_DAYS * 86400
+    ]
+    rows = [
+        {
+            "session_ref": worker.session_ref,
+            "state": getattr(worker, "state", "closed"),
+            "kind": worker.kind,
+            "task": worker.task,
+            "folder": worker.folder,
+            "saved": not worker.unsaved if worker.kind == "ask" else None,
+            "idle_minutes": round((now - worker.last_work) / 60),
+            "question": getattr(worker, "question", None),
+        }
+        for worker in [*opened, *closed]
+    ]
+    if as_json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2), file=out)
+        return 0
+    if not rows:
+        print("no workers in the last seven days", file=out)
+    for row in rows:
+        saved = {True: "saved", False: "NOT SAVED", None: "-"}[row["saved"]]
+        print(
+            f"{row['session_ref']}  {row['state']:<8}  {row['kind']:<6}  {saved:<9}  "
+            f"{row['idle_minutes']:>5} min  {row['task'] or '(no title)'}  {row['folder']}",
+            file=out,
+        )
+        if row["question"]:
+            print(f"    asks: {row['question']['text']}", file=out)
+    return 0

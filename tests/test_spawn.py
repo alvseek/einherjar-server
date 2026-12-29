@@ -10,7 +10,7 @@ import pytest
 
 from einherjar_cli.cli import _main, ask, build_parser, main, spawn
 from einherjar_cli.state.pending import PendingBuffer
-from einherjar_cli.transport.adapters import TurnRequest, argv_for, platform_for_ref
+from einherjar_cli.transport.adapters import TurnRequest, open_argv, platform_for_ref
 from tests.test_cli import SETTINGS, DownRegistry, FakeRegistry
 
 
@@ -53,8 +53,9 @@ async def test_spawn_is_anonymous_blocking_and_resumable(
     assert request.prompt == prompt
     assert request.model == "provider/model"
     if platform == "claude":
-        assert "--session-id" in argv_for(request)
-        assert "--resume" not in argv_for(request)
+        argv = open_argv(request, tmp_path, tmp_path)
+        assert "--session-id" in argv
+        assert "--resume" not in argv
 
     requests.clear()
     await ask(
@@ -106,7 +107,7 @@ async def test_effort_reaches_a_claude_turn(
 
     request = requests[0]
     assert request.effort == "xhigh"
-    argv = argv_for(request)
+    argv = open_argv(request, tmp_path, tmp_path)
     assert argv[argv.index("--effort") + 1] == "xhigh"
     assert request.mode == ("new" if command == "spawn" else "resume")
 

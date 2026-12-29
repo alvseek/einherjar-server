@@ -11,11 +11,13 @@ from pathlib import Path
 import pytest
 
 from einherjar_cli.cli import _main, ask, build_parser, spawn, wrap_up
+from einherjar_cli.keeper.claude import OPEN_OPTIONS
 from einherjar_cli.state.pending import PendingBuffer
 from einherjar_cli.transport.adapters import (
     PlatformError,
     TurnRequest,
     argv_for,
+    open_argv,
     resolve_worker_command,
     run_turn,
 )
@@ -148,9 +150,7 @@ async def test_other_targets_are_refused(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("EINHERJAR_PLATFORM", "opencode")
     await _refused("spawn", path, "--worker applies to Claude Code", tmp_path)
     with pytest.raises(PlatformError, match="--worker"):
-        argv_for(
-            TurnRequest("opencode", "new", "ses_abc", "hi", worker=WorkerDefinition(())), tmp_path
-        )
+        argv_for(TurnRequest("opencode", "new", "ses_abc", "hi", worker=WorkerDefinition(())))
 
 
 # --- the start options ----------------------------------------------------------------
@@ -160,9 +160,9 @@ async def test_other_targets_are_refused(tmp_path: Path, monkeypatch: pytest.Mon
 def test_the_exact_start_options(mode: str, flag: str, tmp_path: Path) -> None:
     worker = load_worker(define(tmp_path, FULL))
     request = TurnRequest("claude", mode, UUID, "hello", worker.model, worker.effort, worker)
-    assert argv_for(request, tmp_path) == [
+    assert open_argv(request, tmp_path, tmp_path) == [
         "claude",
-        "--print",
+        *OPEN_OPTIONS,
         flag,
         UUID,
         "--model",
@@ -191,9 +191,9 @@ def test_the_exact_start_options(mode: str, flag: str, tmp_path: Path) -> None:
 
 def test_the_smallest_definition_has_no_tools_and_no_connectors(tmp_path: Path) -> None:
     request = TurnRequest("claude", "new", UUID, "hello", worker=WorkerDefinition(tools=()))
-    assert argv_for(request, tmp_path) == [
+    assert open_argv(request, tmp_path, tmp_path) == [
         "claude",
-        "--print",
+        *OPEN_OPTIONS,
         "--session-id",
         UUID,
         "--setting-sources",
@@ -297,59 +297,42 @@ async def test_an_ordinary_session_still_resumes_plainly(tmp_path: Path) -> None
 
     assert (await _run("ask", tmp_path, runner))[0] == 0
     assert seen[0].worker is None
-    assert argv_for(seen[0]) == ["claude", "--print", "--resume", UUID, "Task"]
+    argv = open_argv(seen[0], tmp_path, tmp_path)
+    assert argv[argv.index("--resume") + 1] == UUID
 
 
 # --- what reaches the process ---------------------------------------------------------
-
-RECORDER = """
-import json, pathlib, sys
-args = sys.argv[1:]
-read = lambda flag: pathlib.Path(args[args.index(flag) + 1]).read_bytes().decode("utf-8")
-print(json.dumps({
-    "args": args,
-    "prompt": sys.stdin.buffer.read().decode("utf-8"),
-    "system": read("--system-prompt-file"),
-    "mcp": json.loads(read("--mcp-config")),
-}))
-sys.stdout.flush()
-sys.stdout.buffer.write("caf\\u00e9 \\u2713".encode("utf-8"))
-"""
 
 
 def test_long_and_awkward_text_arrives_whole(tmp_path: Path) -> None:
     """Through a real child process: past every Windows limit, with everything cmd.exe rewrites."""
     awkward = 'line "one"\n%PATH% ^ & | < > !x! \\"\\\\ \u2713 caf\u00e9\n'
-    system, prompt = awkward * 5000, awkward * 2000
-    rule = 'Bash(python -c "print(\'%PATH% & ^ | \\\\\')" *)'
+    system, prompt = awkward * 5000, "heard " + awkward * 2000
+    rule = "Bash(python -c \"print('%PATH% & ^ | \\\\')\" *)"
     worker = WorkerDefinition(
         tools=("Bash",),
         allowed_tools=(rule,),
         mcp_servers={"notes": {"command": "x", "env": {"TEXT": awkward}}},
         system_prompt=system,
     )
-    script = tmp_path / "recorder.py"
-    script.write_text(RECORDER, encoding="utf-8")
-    folders: list[Path] = []
 
-    def runner(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
-        folders.append(Path(argv[argv.index("--mcp-config") + 1]).parent)
-        return subprocess.run([sys.executable, str(script), *argv[1:]], **kwargs)
+    def say(text: str) -> str:
+        result = run_turn(TurnRequest("claude", "resume", UUID, text, worker=worker))
+        assert result.returncode == 0, result.stderr
+        return result.stdout
 
-    result = run_turn(TurnRequest("claude", "new", UUID, prompt, worker=worker), runner=runner)
-
-    assert result.returncode == 0, result.stderr
-    first, last = result.stdout.splitlines()
-    got = json.loads(first)
     # Compared outside the assertion: pytest takes minutes to describe a difference this long.
-    whole = {"system": got["system"] == system, "prompt": got["prompt"] == prompt}
-    assert whole == {"system": True, "prompt": True}
+    is_whole = json.loads(say(prompt)) == [prompt]
+    assert is_whole
     assert len(system) > 200_000 and len(prompt) > 80_000
-    assert got["args"][got["args"].index("--allowedTools") + 1] == rule
-    assert got["args"][got["args"].index("--setting-sources") + 1] == ""
-    assert got["mcp"] == {"mcpServers": worker.mcp_servers}
-    assert last == "caf\u00e9 \u2713"
-    assert not folders[0].exists()
+    args = json.loads(say("args"))
+    assert args[args.index("--allowedTools") + 1] == rule
+    assert args[args.index("--setting-sources") + 1] == ""
+    files = json.loads(say("files"))
+    is_whole = files["system"] == system
+    assert is_whole
+    assert files["mcp"] == {"mcpServers": worker.mcp_servers}
+    assert not Path(args[args.index("--mcp-config") + 1]).exists()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="npm installs a batch shim on Windows only")
