@@ -50,16 +50,17 @@ def use(tool, failed=False):
     )
 
 
-def ask(request_id, offers):
+def ask(request_id, offers=None, tool="Write", path="/elsewhere/a.txt", **why):
+    why = why or {"decision_reason": "Path is outside allowed working directories"}
     say(
         type="control_request",
         request_id=request_id,
         request={
             "subtype": "can_use_tool",
-            "tool_name": "Write",
-            "input": {"file_path": "/elsewhere/a.txt"},
-            "decision_reason": "Path is outside allowed working directories",
+            "tool_name": tool,
+            "input": {"file_path": path},
             "permission_suggestions": offers,
+            **why,
         },
     )
     with arrived:
@@ -88,6 +89,11 @@ def turn(text):
         decision = ask(uuid.uuid4().hex, [offer])
         if decision is None:
             return finish(None, "error_during_execution")
+        return finish(json.dumps(decision))
+    if word == "because":
+        # because <tool> <path> <json: why>
+        tool, path, why = rest.split(" ", 2)
+        decision = ask(uuid.uuid4().hex, tool=tool, path=path, **json.loads(why))
         return finish(json.dumps(decision))
     if word == "use":
         for tool in rest.split():

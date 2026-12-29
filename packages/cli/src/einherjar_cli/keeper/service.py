@@ -253,6 +253,10 @@ class Keeper:
                 self._add({"event": "reply", "text": reply.text, "is_error": reply.is_error})
 
     def asked(self, question: Question) -> None:
+        if question.is_routine:
+            with suppress(ClaudeClosed):
+                self._claude.allow(question)
+            return
         with self._changed:
             if self._wrapping_since is not None and self._has_tried_to_save:
                 with suppress(ClaudeClosed):

@@ -348,17 +348,20 @@ async def _run(
     err: TextIO,
 ) -> int:
     """Record one turn, wait for it, and print what came of it."""
-    stored = await _record(registry, buffer, row, err)
+    # Recorded beside the turn, not before it: the registry must never hold a worker up.
+    recording = asyncio.create_task(_record(registry, buffer, row, err))
     started = datetime.now(timezone.utc).astimezone()
     try:
         await asyncio.to_thread(ensure_session, target, title)
         with worker_tray_wait() as report, warm_parent_during_wait(warm_parent, report):
             result = await asyncio.to_thread(turn)
     except Exception as exc:  # noqa: BLE001 - a spawn that cannot start must close its row
+        stored = await recording
         await _close_turn(registry, buffer, stored, row, err, "failed", str(exc))
         print(f"the turn could not start: {exc}", file=err)
         return 1
 
+    stored = await recording
     if result.returncode != 0:
         await _close_turn(registry, buffer, stored, row, err, "failed", result.stderr or "")
         print(result.stderr or "the turn failed", file=err)

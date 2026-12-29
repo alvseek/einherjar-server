@@ -15,6 +15,7 @@ from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from einherjar_cli.keeper.job import Tree, start_options
@@ -30,6 +31,11 @@ OPEN_OPTIONS = (
     "--permission-prompt-tool",
     "stdio",
 )
+
+
+#: Tools that name files. Every use of them asks, because in its ``auto`` mode Claude may decide by
+#: itself to work outside its folder. The keeper lets the routine ones pass at once.
+FILE_TOOLS = ("Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep")
 
 
 class ClaudeClosed(RuntimeError):
@@ -58,6 +64,8 @@ class Question:
     reason: str
     #: What Claude offers to remember with a yes.
     offers: tuple[dict, ...] = ()
+    #: Nothing but this program's own rule made Claude ask: the file is within its limits.
+    is_routine: bool = False
 
     @property
     def folders(self) -> tuple[str, ...]:
@@ -261,15 +269,45 @@ class OpenClaude:
                 }
             )
             return
+        tool, given = request.get("tool_name", ""), request.get("input") or {}
+        offers = tuple(request.get("permission_suggestions") or ())
+        if request.get("decision_reason_type") == "workingDir" and not offers:
+            offers = ({"type": "addDirectories", "directories": [_folder_of(given)]},)
         self._listener.asked(
             Question(
                 request_id=request_id,
-                tool=request.get("tool_name", ""),
-                input=request.get("input") or {},
+                tool=tool,
+                input=given,
                 reason=request.get("decision_reason") or request.get("description") or "",
-                offers=tuple(request.get("permission_suggestions") or ()),
+                offers=offers,
+                is_routine=tool in FILE_TOOLS and _only_our_rule(request),
             )
         )
+
+
+def _only_our_rule(request: dict) -> bool:
+    """Whether Claude asks only because every file access has to.
+
+    It names another cause when there is one: a path outside the allowed folders, a file that
+    guards its own settings, or a rule of the project or the user.
+    """
+    sources = {
+        request.get("decision_reason_rule_source"),
+        (request.get("matched_ask_rule") or {}).get("source"),
+    }
+    is_ruled = request.get("decision_reason_type") in (None, "rule")
+    return is_ruled and sources <= {None, "flagSettings"} and sources != {None}
+
+
+def _folder_of(given: dict) -> str:
+    """The folder to allow for a path: the repository it is in, else the folder that holds it."""
+    named = given.get("file_path") or given.get("notebook_path") or given.get("path") or "."
+    path = Path(named)
+    folder = path if path.is_dir() else path.parent
+    for parent in (folder, *folder.parents):
+        if (parent / ".git").exists():
+            return str(parent)
+    return str(folder)
 
 
 def _blocks(message: dict) -> list[dict]:

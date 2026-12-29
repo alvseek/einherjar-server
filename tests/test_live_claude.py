@@ -18,7 +18,10 @@ from pathlib import Path
 import pytest
 from test_open_claude import REF, Heard, _is_running
 
+from einherjar_cli.keeper import records
 from einherjar_cli.keeper.claude import OPEN_OPTIONS, OpenClaude, Question
+from einherjar_cli.keeper.service import Keeper, Start
+from einherjar_cli.transport.limits import limit_options
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get("EINHERJAR_LIVE"), reason="set EINHERJAR_LIVE=1; costs model tokens"
@@ -60,6 +63,36 @@ def test_messages_interrupting_and_a_new_session(tmp_path) -> None:
         assert fresh.session_ref == cleared.session_ref != first.session_ref
     finally:
         claude.close()
+
+
+def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp_path) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    pid = os.getpid()
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", REF, str(here), "spawn")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False)]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    keeper = Keeper(worker, Start(argv, str(here), ENV, REF, "spawn"))
+
+    def turn(prompt: str) -> dict:
+        return keeper.handle({"do": "turn", "prompt": prompt + " Then reply with just OK."})[0]
+
+    try:
+        own = turn("Write the word a to own.txt with the Write tool and read it back with Read.")
+        assert own["event"] == "reply"
+        assert (here / "own.txt").exists()
+        asked = turn(f"Write the word b to {there / 'one.txt'} with the Write tool.")
+        assert (asked["event"], [Path(each) for each in asked["folders"]]) == ("question", [there])
+        assert not (there / "one.txt").exists()
+        assert keeper.handle({"do": "answer", "allow": True})[0]["event"] == "reply"
+        again = turn(f"Write the word c to {there / 'two.txt'} with the Write tool.")
+        assert again["event"] == "reply"
+        assert (there / "two.txt").exists()
+        limits = turn("Write {} to .claude/settings.json with the Write tool.")
+        assert limits["event"] == "question"
+    finally:
+        keeper.handle({"do": "kill"})
 
 
 def test_a_yes_for_another_folder_leaves_no_settings_behind(tmp_path) -> None:

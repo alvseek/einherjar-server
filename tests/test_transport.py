@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from einherjar_cli.keeper.claude import OPEN_OPTIONS
+from einherjar_cli.keeper.claude import FILE_TOOLS, OPEN_OPTIONS
 from einherjar_cli.transport.adapters import (
     OPENCODE_DEFAULT_MODEL,
     PlatformError,
@@ -62,7 +62,7 @@ def test_a_project_can_have_its_own_list(tmp_path: Path) -> None:
     (tmp_path / ".einherjar.json").write_text('{"askFirst": ["make deploy"]}', encoding="utf-8")
     argv = open_argv(TurnRequest("claude", "new", UUID, "hello"), tmp_path, tmp_path)
     rules = json.loads(argv[argv.index("--settings") + 1])["permissions"]["ask"]
-    assert rules == ["Bash(make deploy)", "PowerShell(make deploy)"]
+    assert rules == ["Bash(make deploy)", "PowerShell(make deploy)", *FILE_TOOLS]
 
 
 @pytest.mark.parametrize("text", ["{", "[]", '{"askFirst": "git push"}', '{"askFirst": [""]}'])

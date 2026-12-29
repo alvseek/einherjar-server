@@ -1,7 +1,8 @@
 """What an ordinary Claude Code worker may do without asking.
 
-Claude judges each step itself (its ``auto`` mode), and the commands named here always ask, because
-they reach other people or cannot be undone. The list catches the usual way to write a command, not
+Files are free within its folder; another folder is asked for. Claude judges other steps itself (its
+``auto`` mode), and the commands named here always ask, because they reach other people or cannot be
+undone. The list catches the usual way to write a command, not
 every way, so the worker is told the same in words. What has to be safe for certain must be out of a
 worker's reach altogether.
 """
@@ -10,6 +11,8 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+
+from einherjar_cli.keeper.claude import FILE_TOOLS
 
 PROJECT_FILE = ".einherjar.json"
 
@@ -109,6 +112,7 @@ def limit_options(folder: Path, *, may_save: bool) -> list[str]:
     rules = [
         f"{tool}({command})" for command in ask_first(folder) for tool in ("Bash", "PowerShell")
     ]
+    rules += FILE_TOOLS
     options = [
         "--permission-mode",
         "auto",

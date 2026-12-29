@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from test_open_claude import FAKE, REF, _is_running
@@ -150,6 +151,46 @@ def test_a_no_gives_nothing_extra(keep) -> None:
     assert json.loads(answer["text"])["message"] == "not there"
     assert not keeper.worker.has_extra
     assert do(keeper, "answer", allow=True)["event"] == "refused"
+
+
+OURS = {"source": "flagSettings", "tool_name": "Write"}
+OF_PROJECT = {"decision_reason_type": "rule", "decision_reason_rule_source": "projectSettings"}
+
+
+@pytest.mark.parametrize(
+    "tool,why,passes",
+    [
+        ("Write", {"matched_ask_rule": OURS}, True),
+        ("Read", {**OF_PROJECT, "decision_reason_rule_source": "flagSettings"}, True),
+        ("Write", {"decision_reason_type": "workingDir", "matched_ask_rule": OURS}, False),
+        ("Write", {"decision_reason_type": "safetyCheck", "matched_ask_rule": OURS}, False),
+        ("Write", OF_PROJECT, False),
+        ("Write", {"matched_ask_rule": {"source": "userSettings"}}, False),
+        ("Write", {"description": "no cause given"}, False),
+        ("Bash", {"matched_ask_rule": OURS}, False),
+    ],
+)
+def test_only_files_within_the_limits_pass_by_themselves(keep, tool, why, passes) -> None:
+    keeper = keep()
+    answer = turn(keeper, f"because {tool} /x/a.txt {json.dumps(why)}")
+    assert answer["event"] == ("reply" if passes else "question")
+    if passes:
+        assert json.loads(answer["text"])["behavior"] == "allow"
+        assert not keeper.worker.has_extra
+
+
+def test_the_folder_to_allow_is_the_repository_of_the_file(keep, tmp_path) -> None:
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (tmp_path / "repo" / "src").mkdir()
+    (tmp_path / "plain").mkdir()
+    keeper = keep()
+    why = json.dumps({"decision_reason_type": "workingDir"})
+    for path, folder in (("repo/src/a.txt", "repo"), ("plain/a.txt", "plain")):
+        asked = turn(keeper, f"because Write {(tmp_path / path).as_posix()} {why}")
+        assert [Path(each) for each in asked["folders"]] == [tmp_path / folder]
+        decision = json.loads(do(keeper, "answer", allow=True)["text"])
+        (rule,) = decision["updatedPermissions"]
+        assert (rule["type"], rule["destination"]) == ("addDirectories", "session")
 
 
 def test_a_question_can_be_interrupted(keep) -> None:
