@@ -15,7 +15,16 @@ from einherjar.business.tenant import TenantResolver
 from einherjar.content.loader import ContentLoader
 from einherjar.data.repository import FleetRepository
 
-PROCEDURES = {"ask-agent", "delegate-agent", "load-fleet", "setup-fleet", "spawn", "dispatch-plan"}
+PROCEDURES = {
+    "ask-agent",
+    "close-worker",
+    "delegate-agent",
+    "dispatch-plan",
+    "load-fleet",
+    "setup-fleet",
+    "shared-worker",
+    "spawn",
+}
 TEMPLATES = {"fleet-agents-template"}
 
 

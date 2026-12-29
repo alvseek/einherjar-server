@@ -3,7 +3,7 @@
 The local client of the Einherjar fleet layer. One executable, `einherjar`, that signs this machine
 in, starts an agent session, records the consult in the fleet registry, and closes it.
 
-It is a distribution of its own: `httpx` and a keychain, nothing else. The server that serves the
+It is a distribution of its own: `httpx`, a keychain, and on Windows what a tray icon needs. The server that serves the
 procedures and owns the registry is `einherjar-server`, installed separately. This package never
 imports it and never runs it.
 
@@ -42,9 +42,16 @@ einherjar login                                  # sign this machine in, once
 einherjar ask <agent-or-ref> --prompt "..."      # consult a teammate and wait
 einherjar spawn --prompt "..."                   # start a fresh session, no fleet awakening
 einherjar spawn --worker FILE --prompt "..."     # start a lean Claude Code worker
+einherjar shared-worker --claude --prompt "..."  # quick task for the one shared worker
+einherjar workers [--json]                       # this machine's workers and their questions
+einherjar allow <ref> | deny <ref> "<reason>"    # answer a worker's question and wait on
+einherjar stop <ref> | --all                     # interrupt; the worker stays open
+einherjar wait <ref>                             # wait for what an open worker says next
+einherjar read <ref>                             # open a worker's conversation as a page
+einherjar close-worker <ref> [--no-save]         # save an agent's memory, then close
 einherjar result <session-ref>                   # read historical envelope or reply log
 einherjar sessions [--project P] [--status S]    # list recorded consults
-einherjar wrap-up <session-ref>                  # ask an awakened agent to save its memory
+einherjar wrap-up <session-ref>                  # let an awakened agent save its memory
 einherjar install --harness opencode             # register the served MCP server in a harness
 einherjar install --harness claude
 ```
@@ -73,6 +80,36 @@ model directly. To set a dotted alias in PowerShell, brace the environment-varia
 ${env:EINHERJAR_MODEL_DEEPSEEK_V4.1_FLASH} = 'opencode-go/deepseek-v4.1-flash'
 einherjar spawn --model deepseek-v4.1-flash --prompt "..."
 ```
+
+### Claude Code workers stay open
+
+A Claude Code worker keeps its own Claude after an answer, so the next message needs no new start.
+A small background program, its keeper, holds it, also after the command has returned. One keeper
+serves one worker: when it dies, its Claude ends with it, the others go on, and the next message
+opens the worker again where it stopped. (On Linux and macOS a Claude that is busy at that moment
+finishes its turn first.)
+
+- **Folder.** The worker may read and write where it was started, or in `--folder`. On an existing
+  session `--folder` moves it.
+- **Questions.** It asks before it touches another folder, and before commands that reach others or
+  cannot be undone. `ask` then returns the question, and `allow` or `deny` goes on. Claude Code
+  judges other commands itself (its `auto` mode). The list of commands catches the usual way to
+  write them, not every way: what must be safe for certain has to be out of a worker's reach.
+- **Your own list.** `.einherjar.json` in the folder replaces the built-in list:
+  `{"askFirst": ["git push *", "make deploy"]}`. It is read when the worker is opened.
+- **Busy.** A second message is refused while it works, unless `--interrupt` gives it the new
+  instruction instead.
+- **Closing.** After 55 minutes without work, a worker started with `ask` saves its memory with
+  Munnin's `wrap-up`, and closes; the others close after an hour. A worker with an open question
+  stays. `close-worker` does the same at any time.
+- **Tray (Windows).** One icon for all workers: grey while they wait, blue while one works, yellow
+  with cache warming, pink when one needs an answer. The shared worker has one in purple. The menu
+  reads, closes and force quits. An empty file named `no-tray` in the config directory hides them.
+
+The worker finds its kind, `ask`, `spawn` or `shared`, in the variable `EINHERJAR_WORKER`, so that
+hooks and mods can tell whether it may save memories.
+
+OpenCode workers run once for each message, as before, and none of this applies to them.
 
 ### Worker definitions
 
@@ -111,24 +148,27 @@ The field names and their values are those of Claude Code's Agent SDK:
 An unknown field, a wrong type, a blank value or an unreadable file is refused before a session or
 a registry row exists. So is an OpenCode target, or an agent name instead of a session reference.
 
+Such a worker stays open too, but it never asks: its definition is its limit.
+
 The user, project and local settings files are not read, nor is any `CLAUDE.md`; settings managed by
 an administrator still apply. Anything no rule allows is refused rather than asked. Claude Code
 makes two exceptions of its own, inside the working directory: `Read` works, and so do shell
 commands it knows to be read-only, such as `ls`, `cat` and `whoami`. Name those in
 `disallowedTools` to refuse them too.
 
-Claude Code applies all this to one turn only, so every later turn must pass the definition again.
-The client records which sessions are workers and refuses to resume or wrap up one without
-`--worker`, naming the file it last ran from. An edited definition takes effect on the next turn,
+Claude Code applies all this to one process only. While the worker is open its limits stay; to open
+it again, pass the definition again. The client records which sessions are workers and refuses to
+open one without `--worker`, naming the file it last ran from. An edited definition takes effect
+when the worker is opened the next time,
 except for `systemPrompt`: a session keeps the instructions it started with, so start a new one to
 change them.
 
 The prompt and the instructions can be of any length and hold any character: the client passes them
 through standard input and a temporary file, and starts Claude Code without a command shim.
 
-### Closing a session
+### Saving an agent's memory
 
-`wrap-up` requires an existing session reference, not an agent name. It replays pending
+`wrap-up` leaves the worker open. It requires an existing session reference, not an agent name. It replays pending
 tracking before running. If recording the end of any turn fails, that terminal update
 is buffered for replay on a later registry call; the turn's own result is still returned.
 

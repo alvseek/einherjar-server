@@ -282,8 +282,10 @@ def build_mcp(
                 "with OpenCode or Claude Code available there. Run it from the project directory. "
                 "Read load-fleet to discover teammates, ask-agent for a blocking consultation, "
                 "delegate-agent for platform-owned completion-aware parallel work, spawn for a "
-                "fresh session without fleet awakening, dispatch-plan to supervise an approved "
-                "plan with custom rules and an explicit model, or setup-fleet to initialize a "
+                "fresh session without fleet awakening, shared-worker for a quick task in place of "
+                "a subagent, close-worker to save and close a worker that stayed open, "
+                "dispatch-plan to supervise an approved plan with custom rules and an explicit "
+                "model, or setup-fleet to initialize a "
                 "roster. Omitted identity selects anonymous spawn. Client-owned detached execution "
                 "is removed; use a platform task around blocking ask/spawn, or remain blocking. "
                 "Use read_procedure(name) "
@@ -310,6 +312,11 @@ def build_mcp(
                 "full_log": "einherjar result <session-ref> --full",
                 "sessions": "einherjar sessions",
                 "wrap_up": "einherjar wrap-up <session-ref>",
+                "shared_worker": 'einherjar shared-worker --claude --prompt "<quick task>"',
+                "workers": "einherjar workers",
+                "answer": 'einherjar allow <session-ref> | deny <session-ref> "<reason>"',
+                "stop": "einherjar stop <session-ref> | --all",
+                "close": "einherjar close-worker <session-ref>",
             },
         }
 
