@@ -1,0 +1,279 @@
+"""One open Claude Code: messages in, answers and questions out.
+
+Claude runs with ``--input-format stream-json``, the way its own editor extension runs it, so it
+stays open between messages, can be interrupted, and asks for permission instead of refusing.
+Everything it says arrives on one reader thread and is handed to the listener in order.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+import uuid
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from typing import Protocol
+
+from einherjar_cli.keeper.job import Tree, start_options
+
+#: Options that keep Claude open and let it ask. The caller adds the session and its limits.
+OPEN_OPTIONS = (
+    "--print",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--permission-prompt-tool",
+    "stdio",
+)
+
+
+class ClaudeClosed(RuntimeError):
+    """Claude is no longer there to take a message."""
+
+
+@dataclass(frozen=True)
+class Reply:
+    """The end of one turn."""
+
+    text: str
+    session_ref: str
+    is_error: bool = False
+    was_interrupted: bool = False
+    #: Tools that succeeded during the turn, in order.
+    done: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Question:
+    """Claude waits for permission to use a tool."""
+
+    request_id: str
+    tool: str
+    input: dict
+    reason: str
+    #: What Claude offers to remember with a yes.
+    offers: tuple[dict, ...] = ()
+
+    @property
+    def folders(self) -> tuple[str, ...]:
+        return tuple(
+            folder
+            for offer in self.offers
+            if offer.get("type") == "addDirectories"
+            for folder in offer.get("directories", ())
+        )
+
+    def describe(self) -> str:
+        """What is asked, in one line for a person."""
+        subject = next(
+            (
+                str(self.input[key])
+                for key in ("command", "file_path", "notebook_path", "url", "path")
+                if self.input.get(key)
+            ),
+            json.dumps(self.input, ensure_ascii=False),
+        )
+        return f"{self.tool}: {subject}"
+
+
+class Listener(Protocol):
+    def busy(self) -> None: ...
+    def replied(self, reply: Reply) -> None: ...
+    def asked(self, question: Question) -> None: ...
+    def withdrawn(self, request_id: str) -> None: ...
+    def ended(self, detail: str) -> None: ...
+
+
+class OpenClaude:
+    def __init__(
+        self,
+        argv: Sequence[str],
+        *,
+        cwd: str,
+        env: Mapping[str, str],
+        listener: Listener,
+        popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+        tree: Callable[[subprocess.Popen], Tree] = Tree,
+    ) -> None:
+        self._listener = listener
+        self._writing = threading.Lock()
+        self._errors: deque[str] = deque(maxlen=20)
+        self._interrupted = False
+        self._calls: dict[str, str] = {}
+        self._done: list[str] = []
+        self._process = popen(
+            list(argv),
+            cwd=cwd,
+            env=dict(env),
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            **start_options(),
+        )
+        self._tree = tree(self._process)
+        self._stderr = threading.Thread(target=self._read_errors, daemon=True)
+        self._stderr.start()
+        threading.Thread(target=self._read, name="claude", daemon=True).start()
+
+    # --- to Claude ----------------------------------------------------------------------
+
+    def send(self, text: str) -> None:
+        self._write({"type": "user", "message": {"role": "user", "content": text}})
+
+    def interrupt(self) -> None:
+        self._interrupted = True
+        self._write(
+            {
+                "type": "control_request",
+                "request_id": str(uuid.uuid4()),
+                "request": {"subtype": "interrupt"},
+            }
+        )
+
+    def allow(self, question: Question) -> None:
+        # Claude offers to write some rules into the project's settings. A yes given here holds for
+        # this open session only.
+        remembered = [{**offer, "destination": "session"} for offer in question.offers]
+        self._decide(
+            question,
+            {
+                "behavior": "allow",
+                "updatedInput": question.input,
+                "updatedPermissions": remembered,
+            },
+        )
+
+    def deny(self, question: Question, reason: str) -> None:
+        self._decide(question, {"behavior": "deny", "message": reason})
+
+    def close(self, seconds: float = 10) -> None:
+        """Let Claude end by itself, and end it when it does not."""
+        with suppress(OSError, ValueError):
+            self._process.stdin.close()
+        try:
+            self._process.wait(seconds)
+        except subprocess.TimeoutExpired:
+            self.kill()
+
+    def kill(self) -> None:
+        self._tree.end()
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(5)
+
+    def _decide(self, question: Question, decision: dict) -> None:
+        self._write(
+            {
+                "type": "control_response",
+                "response": {
+                    "subtype": "success",
+                    "request_id": question.request_id,
+                    "response": decision,
+                },
+            }
+        )
+
+    def _write(self, message: dict) -> None:
+        line = json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n"
+        try:
+            with self._writing:
+                self._process.stdin.write(line)
+                self._process.stdin.flush()
+        except (OSError, ValueError) as exc:
+            raise ClaudeClosed("Claude has ended") from exc
+
+    # --- from Claude --------------------------------------------------------------------
+
+    def _read_errors(self) -> None:
+        for line in self._process.stderr:
+            self._errors.append(line.decode("utf-8", errors="replace").rstrip())
+
+    def _read(self) -> None:
+        for line in self._process.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                # A start that fails says so in plain text.
+                self._errors.append(line.decode("utf-8", errors="replace").rstrip())
+                continue
+            if isinstance(message, dict):
+                self._take(message)
+        code = self._process.wait()
+        self._stderr.join(2)
+        detail = "\n".join(line for line in self._errors if line) or f"exit code {code}"
+        self._listener.ended(detail)
+
+    def _take(self, message: dict) -> None:
+        kind = message.get("type")
+        if kind == "control_request":
+            self._take_request(message)
+        elif kind == "control_cancel_request":
+            self._listener.withdrawn(message.get("request_id", ""))
+        elif kind == "assistant":
+            self._listener.busy()
+            if message.get("parent_tool_use_id") is None:
+                for block in _blocks(message):
+                    if block.get("type") == "tool_use":
+                        self._calls[block["id"]] = block["name"]
+        elif kind == "user":
+            for block in _blocks(message):
+                if block.get("type") == "tool_result" and not block.get("is_error"):
+                    name = self._calls.pop(block.get("tool_use_id"), None)
+                    if name:
+                        self._done.append(name)
+        elif kind == "result":
+            self._finish(message)
+
+    def _finish(self, message: dict) -> None:
+        text = message.get("result")
+        is_error = bool(message.get("is_error")) or message.get("subtype") != "success"
+        if text is None:
+            errors = message.get("errors") or []
+            text = "\n".join(map(str, errors))
+        reply = Reply(
+            text=text,
+            session_ref=message.get("session_id", ""),
+            is_error=is_error,
+            was_interrupted=self._interrupted and is_error,
+            done=tuple(self._done),
+        )
+        self._interrupted = False
+        self._calls.clear()
+        self._done.clear()
+        self._listener.replied(reply)
+
+    def _take_request(self, message: dict) -> None:
+        request = message.get("request", {})
+        request_id = message.get("request_id", "")
+        if request.get("subtype") != "can_use_tool":
+            self._write(
+                {
+                    "type": "control_response",
+                    "response": {
+                        "subtype": "error",
+                        "request_id": request_id,
+                        "error": f"not supported: {request.get('subtype')}",
+                    },
+                }
+            )
+            return
+        self._listener.asked(
+            Question(
+                request_id=request_id,
+                tool=request.get("tool_name", ""),
+                input=request.get("input") or {},
+                reason=request.get("decision_reason") or request.get("description") or "",
+                offers=tuple(request.get("permission_suggestions") or ()),
+            )
+        )
+
+
+def _blocks(message: dict) -> list[dict]:
+    content = (message.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return []
+    return [block for block in content if isinstance(block, dict)]

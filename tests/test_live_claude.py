@@ -1,0 +1,108 @@
+"""An open worker against the real Claude Code. Costs model tokens, so only when asked for:
+
+    $env:EINHERJAR_LIVE = "1"; python -m pytest tests/test_live_claude.py
+
+EINHERJAR_CLAUDE may name another executable than the ``claude`` on PATH.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+from test_open_claude import REF, Heard, _is_running
+
+from einherjar_cli.keeper.claude import OPEN_OPTIONS, OpenClaude, Question
+
+pytestmark = pytest.mark.skipif(
+    not os.environ.get("EINHERJAR_LIVE"), reason="set EINHERJAR_LIVE=1; costs model tokens"
+)
+
+CLAUDE = os.environ.get("EINHERJAR_CLAUDE") or shutil.which("claude") or "claude"
+LEAN = ["--model", "claude-haiku-5-5", "--strict-mcp-config", "--setting-sources", "project"]
+ENV = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC"))}
+
+
+class Patient(Heard):
+    def next(self):
+        return self.events.get(timeout=60)
+
+
+def start(cwd: Path, *options: str) -> tuple[OpenClaude, Patient]:
+    heard = Patient()
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *options]
+    return OpenClaude(argv, cwd=str(cwd), env=ENV, listener=heard), heard
+
+
+def test_messages_interrupting_and_a_new_session(tmp_path) -> None:
+    claude, heard = start(tmp_path, "--tools", "Bash", "--allowedTools", "Bash(sleep *)")
+    try:
+        claude.send("Remember the word MANGO-7. Reply with just OK.")
+        first = heard.next()
+        claude.send("Run the Bash command `sleep 40` in the foreground, then reply OK.")
+        time.sleep(4)
+        claude.interrupt()
+        assert heard.next().was_interrupted
+        claude.send("Do not run it again. Which word did I ask you to remember? Word only.")
+        again = heard.next()
+        assert ("MANGO-7" in again.text, again.session_ref) == (True, first.session_ref)
+        claude.send("/clear")
+        cleared = heard.next()
+        claude.send("Which word did I ask you to remember? If none, reply NONE.")
+        fresh = heard.next()
+        assert "NONE" in fresh.text and "MANGO" not in fresh.text
+        assert fresh.session_ref == cleared.session_ref != first.session_ref
+    finally:
+        claude.close()
+
+
+def test_a_yes_for_another_folder_leaves_no_settings_behind(tmp_path) -> None:
+    here, there = tmp_path / "here", tmp_path / "there"
+    here.mkdir()
+    there.mkdir()
+    claude, heard = start(here, "--tools", "Read,Write", "--permission-mode", "acceptEdits")
+    try:
+        claude.send(
+            f"Write the text one to {there / 'one.txt'} with the Write tool, then reply OK."
+        )
+        question = heard.next()
+        assert isinstance(question, Question)
+        assert [Path(folder) for folder in question.folders] == [there]
+        claude.allow(question)
+        reply = heard.next()
+        assert reply.done == ("Write",)
+        assert (there / "one.txt").read_text().strip() == "one"
+        assert [path.name for path in here.rglob("*")] == []
+    finally:
+        claude.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows has job objects")
+def test_no_claude_is_left_when_its_holder_dies_in_the_middle_of_a_job(tmp_path) -> None:
+    holder = textwrap.dedent(f"""
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, {str(Path(__file__).parent)!r})
+        from test_live_claude import start
+        claude, heard = start(Path("."), "--tools", "Bash", "--allowedTools", "Bash(sleep *)",
+                              "--session-id", {REF!r}, "--no-session-persistence")
+        claude.send("Run the Bash command `sleep 40` in the foreground, then reply OK.")
+        print(claude._process.pid, flush=True)
+        heard.next()
+    """)
+    process = subprocess.Popen(
+        [sys.executable, "-c", holder], cwd=tmp_path, stdout=subprocess.PIPE, text=True
+    )
+    pid = int(process.stdout.readline())
+    time.sleep(6)
+    assert _is_running(pid)
+    process.kill()
+    process.wait()
+    time.sleep(2)
+    assert not _is_running(pid)
