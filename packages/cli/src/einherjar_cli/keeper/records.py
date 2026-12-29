@@ -102,8 +102,10 @@ def process_birth(pid: int) -> int | None:
     except PermissionError:
         pass
     with suppress(OSError, IndexError, ValueError):
-        # The name in parentheses can hold spaces; the start time is field 22.
-        return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[19])
+        # After the name in parentheses, which can hold spaces: the state, and as 20th the start.
+        after_name = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
+        # Z: it has ended, and its parent has not looked yet.
+        return None if after_name[0] == "Z" else int(after_name[19])
     return 1
 
 

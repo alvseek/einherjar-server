@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 import threading
 from collections.abc import Callable
 from contextlib import suppress
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
-
-from einherjar_cli.keeper import records
+from pathlib import Path
 
 Request = dict
 Answer = dict
@@ -28,7 +28,18 @@ class NotReachable(RuntimeError):
 def address_of(keeper: str) -> str:
     if sys.platform == "win32":
         return rf"\\.\pipe\einherjar-{keeper}"
-    return str(records.open_dir() / f"{keeper}.sock")
+    return str(_socket_dir() / f"{keeper}.sock")
+
+
+def _socket_dir() -> Path:
+    """A private folder with a short name: the path of a socket holds about 100 characters."""
+    folder = Path(f"/tmp/einherjar-{os.getuid()}")
+    folder.mkdir(mode=0o700, exist_ok=True)
+    status = folder.lstat()
+    if not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+        raise NotReachable(f"{folder} belongs to somebody else")
+    folder.chmod(0o700)
+    return folder
 
 
 class Server:

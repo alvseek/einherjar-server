@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude
+from einherjar_cli.keeper.records import process_birth
 
 FAKE = Path(__file__).with_name("fake_claude.py")
 REF = "3f8a2b1c-9d4e-4f7a-8e2b-5c6d9a1b4e7f"
@@ -141,15 +142,7 @@ def test_closing_waits_for_a_normal_end(opened) -> None:
 
 
 def _is_running(pid: int) -> bool:
-    if sys.platform == "win32":
-        from einherjar_cli.tray.windows import process_birth
-
-        return process_birth(pid) is not None
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
+    return process_birth(pid) is not None
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="only Windows has job objects")
