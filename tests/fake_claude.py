@@ -29,6 +29,8 @@ arrived = threading.Condition(threading.RLock())
 stopped = threading.Event()
 speaking = threading.Lock()
 asking = []
+#: Every question there was. A quick answer can take one out of `asking` before anybody looks.
+asked = set()
 
 
 def say(**message):
@@ -67,6 +69,7 @@ def ask(
 ):
     why = why or {"decision_reason": "Path is outside allowed working directories"}
     asking.append(request_id)
+    asked.add(request_id)
     say(
         type="control_request",
         request_id=request_id,
@@ -95,8 +98,9 @@ def ask_all(paths):
 
     threads = [threading.Thread(target=one, args=(path,)) for path in paths]
     for path, thread in zip(paths, threads):
+        asked.discard(path)
         thread.start()
-        while path not in asking:
+        while path not in asked:
             time.sleep(0.001)
     for thread in threads:
         thread.join()
@@ -151,8 +155,9 @@ def turn(text):
     if word == "behind":
         # behind <path> [more words]: the question comes from the background
         path, _, more = rest.partition(" ")
+        asked.discard(path)
         threading.Thread(target=ask_behind, args=(path,)).start()
-        while path not in asking:
+        while path not in asked:
             time.sleep(0.001)
         return turn(more) if more else finish("started")
     if word == "withdraw":
