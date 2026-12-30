@@ -121,6 +121,8 @@ class Keeper:
         self._has_tried_to_save = False
         self._end: str | None = None
         self.finished = threading.Event()
+        #: What the files say.
+        self._written: OpenWorker | None = None
         self.worker = replace(
             worker,
             unsaved=start.unsaved,
@@ -371,6 +373,11 @@ class Keeper:
 
     # --- Claude's words ---------------------------------------------------------------------
 
+    def heard(self, unfinished: tuple[str, ...]) -> None:
+        # The clock writes it: a file for every word would be too many.
+        with self._changed:
+            self.worker = replace(self.worker, last_sign=self._now(), unfinished=unfinished)
+
     def busy(self) -> None:
         with self._changed:
             # A command that went to the background has ended, and Claude goes on by itself.
@@ -445,6 +452,8 @@ class Keeper:
         with self._changed:
             if self._end is not None:
                 return
+            if self.worker is not self._written:
+                self._publish()
             if self._wrap is not None and self._wrap.is_alone:
                 if self._now() - self._wrap.since > self._wrap_limit:
                     self._shut("closed")
@@ -523,6 +532,9 @@ class Keeper:
                 self._undelivered = answer
 
     def _set(self, **changes) -> None:
+        if changes.get("state") == "working" and self.worker.state != "working":
+            # It has just been given something to do, or an answer.
+            changes["last_sign"] = self._now()
         self.worker = replace(self.worker, **changes)
         self._publish()
 
@@ -547,6 +559,7 @@ class Keeper:
                     left=worker.left,
                 )
             )
+            self._written = worker
 
 
 def run_clock(keeper: Keeper, show: Callable[[], None] = _nothing) -> None:

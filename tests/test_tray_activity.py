@@ -260,6 +260,45 @@ def test_the_menu_offers_what_fits_each_worker(monkeypatch):
     assert sorted(done) == [("close", "a"), ("quit", "b")]
 
 
+def test_the_menu_says_how_long_a_worker_has_been_silent():
+    quiet = worker("working", task="look at pictures", last_sign=1000, unfinished=("Read a",))
+    line = "look at pictures: working"
+    for minutes, words in ((4.9, line), (5, f"{line}, silent for 5 min")):
+        assert workers_menu.menu_line(quiet, 1000 + minutes * 60) == words
+    for other in (worker("working"), worker("asking", last_sign=1000)):
+        assert "silent" not in workers_menu.menu_line(other, 9000)
+    # The icon itself stays as it is.
+    seen = view_workers([quiet], NONE, 9000)
+    assert (seen.image, seen.title) == ("running", "Einherjar: 1 working, 0 waiting")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="pystray is installed on Windows only")
+def test_the_menu_is_built_again_when_the_minutes_change(monkeypatch):
+    helper = import_module("einherjar_cli.tray.__main__")
+    quiet = worker("working", task="look at pictures", last_sign=1000)
+    # Two looks in each of these minutes.
+    moments = iter([minutes * 60 + 1000 for minutes in (1, 2, 54, 54.5, 55, 55.5)])
+    now, icon, shown = [next(moments)], Icon(), []
+
+    def pause(_):
+        shown.append((icon.menus, next(iter(helper._menu(icon))).text))
+        now[0] = next(moments, None)
+
+    monkeypatch.setattr(helper.time, "time", lambda: now[0])
+    monkeypatch.setattr(helper.time, "sleep", pause)
+    look = lambda: view_workers([quiet], NONE, 0) if now[0] else None  # noqa: E731
+    helper._display(icon, look, {"running": "blue"})
+    line = "look at pictures: working"
+    assert shown == [
+        (1, line),
+        (1, line),
+        (2, f"{line}, silent for 54 min"),
+        (2, f"{line}, silent for 54 min"),
+        (3, f"{line}, silent for 55 min"),
+        (3, f"{line}, silent for 55 min"),
+    ]
+
+
 def test_force_quit_ends_a_keeper_that_does_not_answer(monkeypatch):
     ended = []
     monkeypatch.setattr(workers_menu.link, "call", unreachable)

@@ -30,7 +30,7 @@ def _look(root: Path, which: str):
 def _display(icon, look, images: dict) -> None:
     from einherjar_cli.tray.activity import _POLL_SECONDS
 
-    last = None
+    last = lines = None
     try:
         while (view := look()) is not None:
             if last is None or view.image != last.image:
@@ -39,9 +39,9 @@ def _display(icon, look, images: dict) -> None:
                 icon.title = view.title
             icon.workers = view.workers
             # Windows gets the menu once and keeps it, so it is rebuilt when a line changes.
-            if last is None or _lines(view) != _lines(last):
+            if (now := _lines(view)) != lines:
                 icon.update_menu()
-            last = view
+            last, lines = view, now
             if not icon.visible:
                 icon.visible = True
             time.sleep(_POLL_SECONDS)
@@ -50,14 +50,20 @@ def _display(icon, look, images: dict) -> None:
 
 
 def _lines(view) -> list:
-    return [(worker.keeper, worker.state, worker.task, worker.question) for worker in view.workers]
+    from einherjar_cli.tray.workers import menu_line
+
+    now = time.time()
+    return [
+        (worker.keeper, worker.state, menu_line(worker, now), worker.question)
+        for worker in view.workers
+    ]
 
 
 def _menu(icon):
     """The workers, each with what can be done to it."""
     from pystray import Menu, MenuItem
 
-    from einherjar_cli.tray.workers import asked, close, force_quit, label
+    from einherjar_cli.tray.workers import asked, close, force_quit, menu_line
 
     def say(text: str) -> None:
         icon.notify(text, "Einherjar")
@@ -92,7 +98,7 @@ def _menu(icon):
             items.append(MenuItem("Close", run(close, worker, say)))
         else:
             items.append(MenuItem("Force quit", run(force_quit, worker)))
-        yield MenuItem(label(worker), Menu(*items))
+        yield MenuItem(menu_line(worker, time.time()), Menu(*items))
     waiting = [worker for worker in workers if worker.state == "waiting"]
     if len(workers) > 1:
         yield Menu.SEPARATOR

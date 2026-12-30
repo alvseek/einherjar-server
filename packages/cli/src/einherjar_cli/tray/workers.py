@@ -36,6 +36,11 @@ def label(worker: OpenWorker) -> str:
     return f"{_short(name, 40)}: {WORDS.get(worker.state, worker.state)}"
 
 
+def menu_line(worker: OpenWorker, now: float) -> str:
+    silence = worker.silence(now)
+    return f"{label(worker)}, {silence}" if silence else label(worker)
+
+
 def _short(text: str, length: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= length else text[: length - 1] + "…"

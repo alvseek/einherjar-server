@@ -165,6 +165,15 @@ def turn(text):
         tool, path, why = rest.split(" ", 2)
         decision = ask(uuid.uuid4().hex, tool=tool, path=path, **json.loads(why))
         return finish(json.dumps(decision))
+    if word == "hang":
+        # hang <json: the calls to begin, each with id, name, input, and "of" for a subagent's>
+        for call in json.loads(rest):
+            block = {"type": "tool_use", **{key: call[key] for key in ("id", "name", "input")}}
+            say(type="assistant", message={"content": [block]}, parent_tool_use_id=call.get("of"))
+        # A message that comes by the clock, and says nothing about the work.
+        say(type="tool_progress", tool_use_id="1", elapsed_time_seconds=30)
+        stopped.wait()
+        return finish(None, "error_during_execution")
     if word == "use":
         for tool in rest.split():
             use(tool.removeprefix("!"), failed=tool.startswith("!"))

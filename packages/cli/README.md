@@ -90,6 +90,15 @@ serves one worker: when it dies, its Claude ends with it, the others go on, and 
 opens the worker again where it stopped. (On Linux and macOS a Claude that is busy at that moment
 finishes its turn first.)
 
+- **Silent.** `workers` adds a line to a working worker of which nothing was seen for five minutes,
+  such as `working, silent for 54 min, unfinished: Read first.png`. Seen means its words and the
+  start or end of a tool call. It only informs: a long build looks the same as a worker that hangs.
+  The tray menu shows the time too.
+  With `--json`, `silent_minutes` is there for every working worker, and
+  `unfinished` for every open one.
+- **Reading.** `read` opens the conversation at its newest message, at the bottom. The page does not
+  follow the worker: run `read` again for what is new. An open page that is refreshed after that
+  keeps its place when you were reading further up.
 - **Folder.** The worker may read and write where it was started, or in `--folder`. On an existing
   session `--folder` moves it.
 - **Questions.** It asks before it touches another folder, and before commands that reach others or

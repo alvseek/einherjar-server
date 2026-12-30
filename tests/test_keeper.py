@@ -102,6 +102,53 @@ def test_a_reply_and_what_the_files_say(keep) -> None:
     assert records.read_known(REF).unsaved
 
 
+PICTURE = [{"id": "1", "name": "Read", "input": {"file_path": "/shots/first.png"}}]
+
+
+def test_the_file_says_since_when_a_worker_is_silent_and_what_still_runs(keep) -> None:
+    clock = Clock()
+    keeper = keep(now=clock)
+    started = clock.time
+    job = Later(keeper, "turn", prompt=f"hang {json.dumps(PICTURE)}")
+    until(lambda: keeper.worker.unfinished)
+    time.sleep(0.2)
+    clock.time += 54 * 60
+    keeper.tick()
+    worker = records.find_open(REF)
+    assert (worker.state, worker.last_sign) == ("working", started)
+    assert worker.unfinished == ["Read first.png"]
+    do(keeper, "stop")
+    job.result()
+    assert records.find_open(REF).unfinished == []
+
+
+def test_the_clock_writes_only_what_is_new(keep, monkeypatch) -> None:
+    keeper = keep()
+    turn(keeper, "hello")
+    written = []
+    monkeypatch.setattr(records, "write_open", written.append)
+    keeper.tick()
+    assert written == []
+    keeper.heard(("Read a.txt",))
+    keeper.tick()
+    keeper.tick()
+    assert [worker.unfinished for worker in written] == [("Read a.txt",)]
+
+
+def test_waiting_for_an_answer_is_not_silence(keep) -> None:
+    clock = Clock()
+    keeper = keep(now=clock)
+    asked = turn(keeper, "ask")
+    question = keeper._shown
+    clock.time += 3600
+    allow, keeper._claude.allow = keeper._claude.allow, lambda question: None
+    job = Later(keeper, "answer", question=asked["id"], allow=True)
+    until(lambda: keeper.worker.state == "working")
+    assert records.find_open(REF).last_sign == clock.time
+    allow(question)
+    assert job.result()["event"] == "reply"
+
+
 def test_a_second_job_is_refused_while_it_works(keep) -> None:
     keeper = keep()
     first = Later(keeper, "turn", prompt="long job", task="login fix")

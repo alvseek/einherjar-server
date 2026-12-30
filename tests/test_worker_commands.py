@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
+import subprocess
 import time
 from contextlib import suppress
+from dataclasses import asdict
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -148,6 +152,76 @@ async def test_a_question_is_answered_by_command(shell: Shell) -> None:
     await shell.do("deny", ref, records.find_open(ref).question["id"], "not there")
     assert json.loads(shell.reply)["message"] == "not there"
     assert (await shell.do("allow", ref, first)).code == 1
+
+
+def later(monkeypatch, minutes: float) -> None:
+    """Let the list be asked for at a later time."""
+    at = time.time() + minutes * 60
+    monkeypatch.setattr(commands, "time", SimpleNamespace(time=lambda: at))
+
+
+async def test_the_list_says_how_long_a_worker_has_been_silent(
+    shell: Shell, tmp_path: Path, monkeypatch
+) -> None:
+    ref = await shell.spawn("hello")
+    call = {"id": "1", "name": "Read", "input": {"file_path": "C:/shots/first.png"}}
+    job = asyncio.create_task(
+        Shell(tmp_path).ask(ref, f"hang {json.dumps([call])}", theme="look at pictures")
+    )
+    deadline = time.monotonic() + 15
+    while not records.find_open(ref).unfinished:
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.05)
+    assert "silent" not in (await shell.do("workers")).out
+    later(monkeypatch, 54.5)
+    await shell.do("workers")
+    assert "\n    working, silent for 54 min, unfinished: Read first.png\n" in shell.out
+    await shell.do("stop", ref)
+    await job
+    assert "silent" not in (await shell.do("workers")).out
+
+
+def put(state: str = "working", **more) -> records.OpenWorker:
+    """A status file, held by this process."""
+    pid = os.getpid()
+    ids = dict(keeper="k1", pid=pid, birth=records.process_birth(pid), key="", session_ref="abc")
+    worker = records.OpenWorker(**ids, folder=".", kind="spawn", state=state, **more)
+    records.write_open(worker)
+    return worker
+
+
+@pytest.mark.parametrize(
+    ("minutes", "unfinished", "line"),
+    [
+        (4.9, ("Read a",), None),
+        (5.1, (), "    working, silent for 5 min"),
+        (6.5, ("Read a", "Read b"), "    working, silent for 6 min, unfinished: Read a, Read b"),
+        (
+            90,
+            ("Read a", "Read b", "Read c", "Read d", "Read e"),
+            "    working, silent for 90 min, unfinished: Read a, Read b, Read c and 2 more",
+        ),
+    ],
+)
+async def test_when_silence_is_shown(shell: Shell, minutes, unfinished, line) -> None:
+    put(last_sign=time.time() - minutes * 60, unfinished=unfinished)
+    assert (await shell.do("workers")).out.splitlines()[1:] == ([line] if line else [])
+    (row,) = json.loads((await shell.do("workers", "--json")).out)
+    assert (row["silent_minutes"], row["unfinished"]) == (int(minutes), list(unfinished))
+
+
+@pytest.mark.parametrize("state", ["waiting", "asking", "closing", "older keeper"])
+async def test_other_workers_are_listed_as_before(shell: Shell, state: str) -> None:
+    if state == "older keeper":
+        worker = put()
+        body = asdict(worker)
+        del body["last_sign"], body["unfinished"]
+        records.replace(records.open_dir() / f"{worker.keeper}.json", body)
+    else:
+        put(state, last_sign=time.time() - 7200, unfinished=("Read a",))
+    assert len((await shell.do("workers")).out.splitlines()) == 1
+    (row,) = json.loads((await shell.do("workers", "--json")).out)
+    assert row["silent_minutes"] is None
 
 
 async def test_several_questions_are_answered_one_after_the_other(shell: Shell) -> None:
@@ -298,6 +372,62 @@ async def test_a_conversation_as_a_page(shell: Shell, tmp_path: Path, monkeypatc
     assert "Is 1 &lt; 2? →" in page and "Yes." in page and "a.txt" in page
     assert "hidden" not in page
     assert opened == [Path(shell.out.strip()).as_uri()]
+
+
+#: Runs in the page before its own script. It reads as a person would, over four loads of the page:
+#: opened, refreshed further up with something new at the end, then from the bottom, then again new.
+READER = """<script>
+const step = Number(sessionStorage.step || 0), seen = JSON.parse(sessionStorage.seen || '[]')
+const root = document.documentElement
+const add = () => { const one = document.createElement('section')
+  one.innerHTML = '<pre>new<br>new<br>new</pre>'; document.body.append(one) }
+if (step > 0) add()
+if (step > 1) add()
+addEventListener('load', () => setTimeout(() => {
+  const mark = document.getElementsByTagName('section')[20].getBoundingClientRect().top
+  seen.push({ below: Math.round(root.scrollHeight - innerHeight - scrollY), mark, y: scrollY })
+  sessionStorage.seen = JSON.stringify(seen)
+  if (step === 2) return document.title = 'seen' + JSON.stringify(seen)
+  sessionStorage.step = step + 1
+  if (step === 0) { scrollBy(0, mark - 33); sessionStorage.mark = 33 }
+  if (step === 1) scrollTo(0, root.scrollHeight)
+  location.reload()
+}, 50))
+</script>"""
+
+
+@pytest.mark.skipif(
+    not os.environ.get("EINHERJAR_BROWSER"),
+    reason="set EINHERJAR_BROWSER to a Chrome or Edge, which runs without a window",
+)
+def test_the_page_opens_at_the_newest_and_keeps_the_place(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    (tmp_path / "projects" / "x").mkdir(parents=True)
+    rows = [{"type": "user", "message": {"content": f"{i}\n" * 5}} for i in range(60)]
+    text = "\n".join(map(json.dumps, rows))
+    (tmp_path / "projects" / "x" / "abc.jsonl").write_text(text, encoding="utf-8")
+    page = commands.write_page("abc", "")
+    body = page.read_text(encoding="utf-8")
+    page.write_text(body.replace("<script>", READER + "<script>", 1), encoding="utf-8")
+    options = ["--headless=new", "--disable-gpu", "--no-first-run", "--virtual-time-budget=5000"]
+    result = subprocess.run(
+        [
+            os.environ["EINHERJAR_BROWSER"],
+            *options,
+            f"--user-data-dir={tmp_path / 'browser'}",
+            "--dump-dom",
+            page.as_uri(),
+        ],
+        capture_output=True,
+        timeout=60,
+    )
+    dom = result.stdout.decode("utf-8", errors="replace")
+    title = dom.partition("<title>seen")[2].partition("</title>")[0]
+    assert title, dom[:300]
+    opened, further_up, at_the_end = json.loads(title)
+    assert opened["y"] > 1000 and opened["below"] <= 1
+    assert abs(further_up["mark"] - 33) <= 1 and further_up["below"] > 1000
+    assert at_the_end["below"] <= 1 and at_the_end["y"] > opened["y"]
 
 
 class SilentRegistry(FakeRegistry):

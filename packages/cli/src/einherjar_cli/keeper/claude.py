@@ -8,6 +8,7 @@ Everything it says arrives on one reader thread and is handed to the listener in
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import subprocess
 import threading
@@ -37,6 +38,11 @@ OPEN_OPTIONS = (
 #: Tools that name files. Every use of them asks, because in its ``auto`` mode Claude may decide by
 #: itself to work outside its folder. The keeper lets the routine ones pass at once.
 FILE_TOOLS = ("Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep")
+
+#: What a tool call is about, by the names that its input can give it.
+_SUBJECTS = ("command", "file_path", "notebook_path", "url", "path")
+#: The longest subject in the short name of a call.
+_SHORT = 40
 
 
 class ClaudeClosed(RuntimeError):
@@ -84,17 +90,26 @@ class Question:
     def describe(self) -> str:
         """What is asked, in one line for a person."""
         subject = next(
-            (
-                str(self.input[key])
-                for key in ("command", "file_path", "notebook_path", "url", "path")
-                if self.input.get(key)
-            ),
+            (str(self.input[key]) for key in _SUBJECTS if self.input.get(key)),
             json.dumps(self.input, ensure_ascii=False),
         )
         return f"{self.tool}: {subject}"
 
 
+@dataclass(frozen=True)
+class Call:
+    """A tool call that has begun and has no result yet."""
+
+    tool: str
+    #: For a person, such as ``Read first.png``.
+    name: str
+    is_of_subagent: bool = False
+
+
 class Listener(Protocol):
+    def heard(self, unfinished: tuple[str, ...]) -> None:
+        """Claude said something about its work. ``unfinished``: the tool calls that still run."""
+
     def busy(self) -> None: ...
     def replied(self, reply: Reply) -> None: ...
     def asked(self, question: Question) -> None: ...
@@ -119,7 +134,7 @@ class OpenClaude:
         self._interrupted = False
         #: Claude's own turn runs. Its subagents in the background can work without one.
         self._in_turn = False
-        self._calls: dict[str, str] = {}
+        self._calls: dict[str, Call] = {}
         self._done: list[str] = []
         self._process = popen(
             list(argv),
@@ -235,20 +250,29 @@ class OpenClaude:
                 self._interrupted = False
                 self._listener.replied(Reply("", "", is_error=True, was_interrupted=True))
         elif kind == "assistant":
-            if message.get("parent_tool_use_id") is None:
+            is_of_subagent = message.get("parent_tool_use_id") is not None
+            if not is_of_subagent:
                 self._in_turn = True
-                for block in _blocks(message):
-                    if block.get("type") == "tool_use":
-                        self._calls[block["id"]] = block["name"]
+            for block in _blocks(message):
+                if block.get("type") == "tool_use":
+                    tool = block["name"]
+                    name = _short_name(tool, block.get("input") or {})
+                    self._calls[block["id"]] = Call(tool, name, is_of_subagent)
+            self._tell_calls()
             self._listener.busy()
         elif kind == "user":
             for block in _blocks(message):
-                if block.get("type") == "tool_result" and not block.get("is_error"):
-                    name = self._calls.pop(block.get("tool_use_id"), None)
-                    if name:
-                        self._done.append(name)
+                if block.get("type") == "tool_result":
+                    call = self._calls.pop(block.get("tool_use_id"), None)
+                    if call and not call.is_of_subagent and not block.get("is_error"):
+                        self._done.append(call.tool)
+            self._tell_calls()
         elif kind == "result":
             self._finish(message)
+
+    def _tell_calls(self) -> None:
+        # Other kinds of messages do not count as work: some come by the clock while a tool hangs.
+        self._listener.heard(tuple(call.name for call in self._calls.values()))
 
     def _finish(self, message: dict) -> None:
         text = message.get("result")
@@ -266,6 +290,7 @@ class OpenClaude:
         self._interrupted = self._in_turn = False
         self._calls.clear()
         self._done.clear()
+        self._tell_calls()
         self._listener.replied(reply)
 
     def _take_request(self, message: dict) -> None:
@@ -298,6 +323,19 @@ class OpenClaude:
                 is_of_subagent=bool(request.get("agent_id")),
             )
         )
+
+
+def _short_name(tool: str, given: dict) -> str:
+    """A call in a few words, and never more of its input than a question about it shows."""
+    key = next((key for key in _SUBJECTS if given.get(key)), None)
+    if key is None:
+        return tool
+    subject = " ".join(str(given[key]).split())
+    if key not in ("command", "url"):
+        subject = re.split(r"[\\/]", subject.rstrip("\\/"))[-1] or subject
+    if len(subject) > _SHORT:
+        subject = subject[: _SHORT - 1] + "…"
+    return f"{tool} {subject}"
 
 
 def _only_our_rule(request: dict) -> bool:

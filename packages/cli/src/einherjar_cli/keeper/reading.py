@@ -1,4 +1,8 @@
-"""One session as a page to read: what was said, and which tools were used."""
+"""One session as a page to read: what was said, and which tools were used.
+
+The newest stands at the bottom and the page opens there. Refreshed while one reads further up, it
+stays at that place, because a session only grows at its end.
+"""
 
 from __future__ import annotations
 
@@ -19,6 +23,24 @@ _STYLE = (
     "pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0}h2{font-size:13px;"
     "margin:0;opacity:.7}"
 )
+#: Runs at the end of the page, before it is painted. The place is the first part on the screen and
+#: how far it is from the top, which also holds when the window has another width. It is kept for
+#: the tab, so a page that is opened anew begins at the newest.
+_SCRIPT = """
+history.scrollRestoration = 'manual'
+const key = 'place ' + location.pathname
+const parts = document.getElementsByTagName('section')
+const kept = JSON.parse(sessionStorage.getItem(key))
+if (kept && parts[kept.part]) scrollBy(0, parts[kept.part].getBoundingClientRect().top - kept.top)
+else scrollTo(0, document.documentElement.scrollHeight)
+addEventListener('pagehide', () => {
+  const below = document.documentElement.scrollHeight - innerHeight - scrollY
+  const part = [...parts].findIndex(each => each.getBoundingClientRect().bottom > 0)
+  if (below < 5 || part < 0) return sessionStorage.removeItem(key)
+  const top = parts[part].getBoundingClientRect().top
+  sessionStorage.setItem(key, JSON.stringify({ part, top }))
+})
+"""
 
 
 class NoTranscript(RuntimeError):
@@ -75,7 +97,8 @@ def write_page(ref: str, title: str) -> Path:
     page = folder / f"{ref}.html"
     page.write_text(
         f"<!DOCTYPE html><html lang=en><meta charset=utf-8><title>{name}</title>"
-        f"<style>{_STYLE}</style><h1>{name}</h1>{''.join(body)}</html>",
+        f"<style>{_STYLE}</style><h1>{name}</h1>{''.join(body)}"
+        f"<script>{_SCRIPT}</script></html>",
         encoding="utf-8",
     )
     return page

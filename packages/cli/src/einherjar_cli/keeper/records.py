@@ -20,6 +20,10 @@ from einherjar_cli.state.paths import config_dir
 #: How a worker was started. Only an ``ask`` worker is an agent that may save memories.
 KINDS = ("ask", "spawn", "shared")
 
+#: From here on people are told for how long a working worker has been silent. Of about 8,300 pauses
+#: in 231 worker sessions, 15 were longer than 2 minutes and 2 longer than 5 (2026-12-30).
+SILENT_MINUTES = 5
+
 
 @dataclass(frozen=True)
 class OpenWorker:
@@ -47,6 +51,22 @@ class OpenWorker:
     unwrapped: bool = False
     #: What was not committed or pushed in its folder when it closed, whoever made it.
     left: str = ""
+    #: When the keeper last saw it work: words, or the start or end of a tool call. 0: not known,
+    #: because an older keeper wrote this.
+    last_sign: float = 0.0
+    #: The tool calls that have begun and not ended, in short.
+    unfinished: tuple[str, ...] = ()
+
+    def silent_minutes(self, now: float) -> int | None:
+        """For how long nothing was seen of it. ``None``: it does not work, or it is not known."""
+        if self.state != "working" or self.last_sign <= 0:
+            return None
+        return max(int((now - self.last_sign) / 60), 0)
+
+    def silence(self, now: float) -> str:
+        """The same for a person, such as ``silent for 54 min``. Empty while it is not long."""
+        minutes = self.silent_minutes(now) or 0
+        return f"silent for {minutes} min" if minutes >= SILENT_MINUTES else ""
 
 
 @dataclass(frozen=True)

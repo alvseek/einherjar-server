@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude
+from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, _short_name
 from einherjar_cli.keeper.records import process_birth
 
 FAKE = Path(__file__).with_name("fake_claude.py")
@@ -23,6 +23,10 @@ REF = "3f8a2b1c-9d4e-4f7a-8e2b-5c6d9a1b4e7f"
 class Heard:
     def __init__(self) -> None:
         self.events: queue.Queue = queue.Queue()
+        self.unfinished: list[tuple[str, ...]] = []
+
+    def heard(self, unfinished) -> None:
+        self.unfinished.append(unfinished)
 
     def busy(self) -> None:
         pass
@@ -123,6 +127,47 @@ def test_only_tools_that_succeeded_are_named_and_only_for_their_turn(opened) -> 
     assert heard.next().done == ("Read", "mcp__munnin__create_episode")
     claude.send("hello")
     assert heard.next().done == ()
+
+
+def test_a_call_is_unfinished_until_its_result_also_when_it_failed(opened) -> None:
+    claude, heard = opened
+    claude.send("use Read !Write")
+    assert heard.next().done == ("Read",)
+    # The first words of the turn, each call and its result, and the end of the turn.
+    assert heard.unfinished == [(), ("Read",), (), ("Write",), (), ()]
+
+
+def test_calls_of_a_subagent_count_and_none_outlives_its_turn(opened) -> None:
+    claude, heard = opened
+    calls = [
+        {"id": "1", "name": "Agent", "input": {"prompt": "look for the secret"}},
+        {"id": "2", "name": "Bash", "input": {"command": "pytest -q"}, "of": "1"},
+    ]
+    claude.send(f"hang {json.dumps(calls)}")
+    deadline = time.monotonic() + 10
+    while ("Agent", "Bash pytest -q") not in heard.unfinished:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    claude.interrupt()
+    assert heard.next().was_interrupted
+    assert heard.unfinished[-1] == ()
+
+
+@pytest.mark.parametrize(
+    ("tool", "given", "name"),
+    [
+        ("Read", {"file_path": r"C:\work\shots\first.png"}, "Read first.png"),
+        ("Edit", {"file_path": "/work/a.py", "old_string": "x", "new_string": "y"}, "Edit a.py"),
+        ("Grep", {"pattern": "password", "path": "/work/src/"}, "Grep src"),
+        ("Grep", {"pattern": "password"}, "Grep"),
+        ("Glob", {"path": "/"}, "Glob /"),
+        ("Bash", {"command": "cd /work\n  uv run pytest"}, "Bash cd /work uv run pytest"),
+        ("Bash", {"command": "x" * 41}, f"Bash {'x' * 39}…"),
+        ("mcp__mail__send", {"body": "Dear Sir"}, "mcp__mail__send"),
+    ],
+)
+def test_a_call_is_named_in_short(tool: str, given: dict, name: str) -> None:
+    assert _short_name(tool, given) == name
 
 
 def test_an_end_by_itself_says_why_and_takes_no_more_messages(opened) -> None:

@@ -20,6 +20,7 @@ LOCAL = ("workers", "stop", "close-worker", "ask-user", "read")
 #: Commands that go on waiting for the worker, like ``ask``.
 ANSWERS = ("allow", "deny", "wait")
 _LISTED_DAYS = 7
+_LISTED_CALLS = 3
 
 
 def add_parsers(sub) -> None:
@@ -181,6 +182,19 @@ def _stop(ref: str | None, everyone: bool, out: TextIO, err: TextIO) -> int:
     return 1 if failed else 0
 
 
+def _describe_silence(worker: OpenWorker, now: float) -> str:
+    silence = worker.silence(now)
+    if not silence:
+        return ""
+    text = f"working, {silence}"
+    calls = worker.unfinished
+    if calls:
+        text += f", unfinished: {', '.join(calls[:_LISTED_CALLS])}"
+    if len(calls) > _LISTED_CALLS:
+        text += f" and {len(calls) - _LISTED_CALLS} more"
+    return text
+
+
 def _list(as_json: bool, out: TextIO) -> int:
     now = time.time()
     opened = records.open_workers()
@@ -190,6 +204,8 @@ def _list(as_json: bool, out: TextIO) -> int:
         for worker in records.known_workers()
         if worker.session_ref not in refs and now - worker.last_work < _LISTED_DAYS * 86400
     ]
+    silent = {worker.session_ref: worker.silent_minutes(now) for worker in opened}
+    workers = [*opened, *closed]
     rows = [
         {
             "session_ref": worker.session_ref,
@@ -201,21 +217,25 @@ def _list(as_json: bool, out: TextIO) -> int:
             "idle_minutes": round((now - worker.last_work) / 60),
             "question": getattr(worker, "question", None),
             "left": worker.left or None,
+            "silent_minutes": silent.get(worker.session_ref),
+            "unfinished": getattr(worker, "unfinished", None),
         }
-        for worker in [*opened, *closed]
+        for worker in workers
     ]
     if as_json:
         print(json.dumps(rows, ensure_ascii=False, indent=2), file=out)
         return 0
     if not rows:
         print("no workers in the last seven days", file=out)
-    for row in rows:
+    for worker, row in zip(workers, rows, strict=True):
         saved = {True: "saved", False: "NOT SAVED", None: "-"}[row["saved"]]
         print(
             f"{row['session_ref']}  {row['state']:<8}  {row['kind']:<6}  {saved:<9}  "
             f"{row['idle_minutes']:>5} min  {row['task'] or '(no title)'}  {row['folder']}",
             file=out,
         )
+        if row["silent_minutes"] is not None and (silence := _describe_silence(worker, now)):
+            print(f"    {silence}", file=out)
         if row["question"]:
             asked = row["question"]
             more = f"  (and {asked['more']} more behind it)" if asked.get("more") else ""
