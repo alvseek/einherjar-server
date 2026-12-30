@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import traceback
 from pathlib import Path
 
@@ -15,7 +16,7 @@ def main(keeper_id: str, folder: str) -> None:
     # Started through the desktop, this process does not have the caller's environment.
     os.environ["EINHERJAR_CONFIG_DIR"] = folder
 
-    from einherjar_cli.keeper import link, records
+    from einherjar_cli.keeper import link, records, temporary
     from einherjar_cli.keeper.launch import OPEN_ALREADY, SHARED_TAKEN, claim_shared, key_file
     from einherjar_cli.keeper.launch import opening as launching
     from einherjar_cli.keeper.service import Keeper, Start, run_clock
@@ -68,6 +69,8 @@ def main(keeper_id: str, folder: str) -> None:
     threading.Thread(target=server.serve, daemon=True).start()
     if not opened.wait(_OPEN_SECONDS):
         return
+    claude_home = keeper.claude_home
+    threading.Thread(target=temporary.clean, args=(claude_home, time.time()), daemon=True).start()
     icon = "shared" if keeper.worker.kind == "shared" else "workers"
     run_clock(keeper, lambda: show_icon(icon))
     server.finish()

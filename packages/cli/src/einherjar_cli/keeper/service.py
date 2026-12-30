@@ -17,8 +17,9 @@ import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
+from pathlib import Path
 
-from einherjar_cli.keeper import records
+from einherjar_cli.keeper import records, temporary
 from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, Question, Reply
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
@@ -75,6 +76,8 @@ class Start:
     is_limited: bool = False
     agent: str | None = None
     platform: str = "claude"
+    #: Its own folder for temporary files. Empty: it has none.
+    temp: str = ""
 
 
 @dataclass(frozen=True)
@@ -133,7 +136,14 @@ class Keeper:
             last_work=now(),
         )
         self._publish()
+        if start.temp:
+            temporary.make(start.temp)
         self._claude = open_claude(start.argv, cwd=start.folder, env=start.env, listener=self)
+
+    @property
+    def claude_home(self) -> Path:
+        """Where this Claude keeps its conversations."""
+        return Path(self._start.env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
     # --- requests -------------------------------------------------------------------------
 

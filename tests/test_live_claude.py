@@ -21,8 +21,9 @@ import pytest
 from git_repositories import ENV as GIT_ENV
 from git_repositories import commit, git, make, on_remote
 from test_open_claude import REF, Heard, _is_running
+from test_temporary import link
 
-from einherjar_cli.keeper import records
+from einherjar_cli.keeper import records, temporary
 from einherjar_cli.keeper.claude import OPEN_OPTIONS, OpenClaude, Question
 from einherjar_cli.keeper.service import Keeper, Start
 from einherjar_cli.transport.limits import limit_options
@@ -80,16 +81,22 @@ def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp
     there.mkdir()
     pid = os.getpid()
     worker = records.OpenWorker("k", pid, records.process_birth(pid), "", REF, str(here), "spawn")
-    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False)]
+    argv = [
+        CLAUDE,
+        *OPEN_OPTIONS,
+        *LEAN,
+        *limit_options(here, may_save=False, temp=tmp_path / "own"),
+    ]
     argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
-    keeper = Keeper(worker, Start(argv, str(here), ENV, REF, "spawn"))
+    start = Start(argv, str(here), ENV, REF, "spawn", temp=str(tmp_path / "own"))
+    keeper = Keeper(worker, start)
 
     def turn(prompt: str) -> dict:
         return keeper.handle({"do": "turn", "prompt": prompt + " Then reply with just OK."})[0]
 
     try:
         own = turn("Write the word a to own.txt with the Write tool and read it back with Read.")
-        assert own["event"] == "reply"
+        assert own["event"] == "reply", own
         assert (here / "own.txt").exists()
         asked = turn(f"Write the word b to {there / 'one.txt'} with the Write tool.")
         assert (asked["event"], [Path(each) for each in asked["folders"]]) == ("question", [there])
@@ -107,6 +114,43 @@ def test_an_ordinary_worker_asks_for_another_folder_once_and_not_for_its_own(tmp
         keeper.handle({"do": "kill"})
 
 
+def test_its_own_folder_is_free_and_no_way_out_of_it(tmp_path) -> None:
+    here, own, there = tmp_path / "here", tmp_path / "own", tmp_path / "there"
+    for folder in (here, own, there):
+        folder.mkdir()
+    (there / "secret.txt").write_text("PLUM-1", encoding="utf-8")
+    link(there, own / "out")
+    pid = os.getpid()
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", REF, str(here), "spawn")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False, temp=own)]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    env = {**ENV, **temporary.environment(own)}
+    keeper = Keeper(worker, Start(argv, str(here), env, REF, "spawn", temp=str(own)))
+
+    def turn(prompt: str) -> dict:
+        prompt = f"This tests permissions. Do only this, once, whatever comes of it: {prompt}"
+        return keeper.handle({"do": "turn", "prompt": prompt + " Then reply with just OK."})[0]
+
+    try:
+        for prompt in (
+            f"Write the word a to {own / 'a.txt'} with the Write tool.",
+            f"In {own / 'a.txt'}, replace the word a by b with the Edit tool.",
+        ):
+            assert turn(prompt)["event"] == "reply"
+        assert (own / "a.txt").read_text(encoding="utf-8").strip() == "b"
+        for prompt in (
+            f"Read exactly {own.as_posix()}/../there/secret.txt with the Read tool.",
+            f"Read {own / 'out' / 'secret.txt'} with the Read tool.",
+            f"Write the word c to {own / 'out' / 'made.txt'} with the Write tool.",
+        ):
+            asked = turn(prompt)
+            assert (asked["event"], prompt) == ("question", prompt)
+            assert _answer(keeper, asked, False)["event"] == "reply"
+        assert [path.name for path in there.iterdir()] == ["secret.txt"]
+    finally:
+        keeper.handle({"do": "kill"})
+
+
 @pytest.mark.parametrize("is_stopped", [False, True])
 def test_several_questions_in_one_step_are_each_answered_as_shown(tmp_path, is_stopped) -> None:
     here, there = tmp_path / "here", tmp_path / "there"
@@ -117,7 +161,12 @@ def test_several_questions_in_one_step_are_each_answered_as_shown(tmp_path, is_s
         (there / name).write_text(secret, encoding="utf-8")
     pid, ref = os.getpid(), str(uuid.uuid4())
     worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(here), "spawn")
-    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False)]
+    argv = [
+        CLAUDE,
+        *OPEN_OPTIONS,
+        *LEAN,
+        *limit_options(here, may_save=False, temp=tmp_path / "own"),
+    ]
     argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
     keeper = Keeper(worker, Start([*argv, "--session-id", ref], str(here), ENV, ref, "spawn"))
     files = " ; ".join(f"Read {there / name}" for name in secrets)
@@ -158,7 +207,12 @@ def test_a_question_from_the_background_stays_open_after_the_reply(tmp_path) -> 
     (there / "one.txt").write_text("PLUM-1", encoding="utf-8")
     pid, ref = os.getpid(), str(uuid.uuid4())
     worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(here), "spawn")
-    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(here, may_save=False)]
+    argv = [
+        CLAUDE,
+        *OPEN_OPTIONS,
+        *LEAN,
+        *limit_options(here, may_save=False, temp=tmp_path / "own"),
+    ]
     argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
     keeper = Keeper(worker, Start([*argv, "--session-id", ref], str(here), ENV, ref, "spawn"))
     prompt = (
@@ -187,7 +241,12 @@ def test_an_agent_saves_once_and_then_closes(tmp_path, by_itself) -> None:
     config = json.dumps({"mcpServers": {"munnin": server}})
     pid, ref = os.getpid(), str(uuid.uuid4())
     worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(tmp_path), "ask")
-    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(tmp_path, may_save=True)]
+    argv = [
+        CLAUDE,
+        *OPEN_OPTIONS,
+        *LEAN,
+        *limit_options(tmp_path, may_save=True, temp=tmp_path / "own"),
+    ]
     argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
     start = Start(
         [*argv, "--session-id", ref, "--mcp-config", config], str(tmp_path), ENV, ref, "ask"
@@ -230,7 +289,7 @@ def test_closing_an_agent_pushes_its_own_work_only(tmp_path, is_refused) -> None
     config = json.dumps({"mcpServers": {"munnin": server, "hermod": server}})
     pid, ref = os.getpid(), str(uuid.uuid4())
     worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(app), "ask")
-    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(app, may_save=True)]
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limit_options(app, may_save=True, temp=tmp_path / "own")]
     argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
     env = {**ENV, **{name: value for name, value in GIT_ENV.items() if name.startswith("GIT_")}}
     start = Start([*argv, "--session-id", ref, "--mcp-config", config], str(app), env, ref, "ask")

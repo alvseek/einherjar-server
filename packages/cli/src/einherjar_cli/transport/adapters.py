@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Callable, Literal, Mapping
 
 from einherjar_cli.keeper.claude import OPEN_OPTIONS
+from einherjar_cli.keeper.temporary import folder_of
 from einherjar_cli.transport.limits import limit_options
 from einherjar_cli.transport.worker import WorkerDefinition, worker_options
 
@@ -189,7 +190,9 @@ def open_argv(request: TurnRequest, folder: Path, worker_files: Path) -> list[st
         argv += ["--effort", effort]
     if request.worker is not None:
         return argv + worker_options(request.worker, worker_files)
-    return argv + limit_options(folder, may_save=request.kind == "ask")
+    return argv + limit_options(
+        folder, may_save=request.kind == "ask", temp=folder_of(request.session_ref)
+    )
 
 
 def resolve_command(argv: list[str]) -> list[str]:

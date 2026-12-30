@@ -10,7 +10,7 @@ import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from typing import TextIO
 
-from einherjar_cli.keeper import link, records
+from einherjar_cli.keeper import link, records, temporary
 from einherjar_cli.keeper.reading import NoTranscript, write_page
 from einherjar_cli.keeper.records import OpenWorker
 from einherjar_cli.keeper.turns import WorkerTurn, ask_keeper
@@ -21,6 +21,8 @@ LOCAL = ("workers", "stop", "close-worker", "ask-user", "read")
 ANSWERS = ("allow", "deny", "wait")
 _LISTED_DAYS = 7
 _LISTED_CALLS = 3
+#: From here on the list says how much a worker has in its folder for temporary files.
+_MANY_BYTES = 100_000_000
 
 
 def add_parsers(sub) -> None:
@@ -206,6 +208,7 @@ def _list(as_json: bool, out: TextIO) -> int:
     ]
     silent = {worker.session_ref: worker.silent_minutes(now) for worker in opened}
     workers = [*opened, *closed]
+    sizes = temporary.sizes(worker.session_ref for worker in workers)
     rows = [
         {
             "session_ref": worker.session_ref,
@@ -221,6 +224,7 @@ def _list(as_json: bool, out: TextIO) -> int:
             "left": worker.left or None,
             "silent_minutes": silent.get(worker.session_ref),
             "unfinished": getattr(worker, "unfinished", None),
+            "temp_bytes": sizes.get(worker.session_ref),
         }
         for worker in workers
     ]
@@ -244,4 +248,7 @@ def _list(as_json: bool, out: TextIO) -> int:
             print(f"    asks {asked.get('id', '')}: {asked['text']}{more}", file=out)
         if row["left"]:
             print(f"    left in its folder: {row['left']}", file=out)
+        if (row["temp_bytes"] or 0) >= _MANY_BYTES:
+            where = temporary.folder_of(worker.session_ref)
+            print(f"    temporary files: {row['temp_bytes'] / 1e6:,.0f} MB in {where}", file=out)
     return 0

@@ -47,3 +47,14 @@ def token_file() -> Path:
 def turn_dir() -> Path:
     """What each session has answered, one log for each."""
     return config_dir() / "turns"
+
+
+def local_dir() -> Path:
+    """For what is large or belongs to this machine only.
+
+    The usual config directory of Windows follows its user to other machines. A keeper and an icon
+    get the config directory by name, also when it is the usual one, so the two are compared.
+    """
+    if sys.platform != "win32" or config_dir() != default_config_dir():
+        return config_dir()
+    return Path(os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "einherjar"

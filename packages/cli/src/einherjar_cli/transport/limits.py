@@ -65,6 +65,19 @@ INSTRUCTION = (
     "something is refused, do not look for another way to do it; go on without it and say so."
 )
 
+#: Of 145 questions that workers had asked, about half were for a long command with a variable or a
+#: script in it, which Claude Code cannot check (2026-12-30).
+_OWN_FOLDER = (
+    " What you are asked to write belongs in your working folder, and a file name without a path "
+    "means a file there. Only for helper files that nobody asked for, such as scratch scripts, "
+    "logs and screenshots, use {temp} and not /tmp: TEMP and TMP point there, and you may read, "
+    "write and edit in it without a question. Do not clean it up; it is removed for you. A command "
+    "that cannot be checked before it runs always asks. So keep commands short, with full paths "
+    "instead of variables, and write a longer script into a file in that folder with the Write "
+    "tool and run the file. Never put into a script what has to be asked for; run that as a "
+    "command of its own."
+)
+
 #: What awakening as an agent takes. It only reads.
 AWAKENING_TOOLS = (
     "mcp__munnin__awaken",
@@ -133,8 +146,12 @@ def ask_first(folder: Path) -> tuple[str, ...]:
     return tuple(commands)
 
 
-def limit_options(folder: Path, *, may_save: bool) -> list[str]:
-    """Claude Code's start options for a worker without a definition of its own."""
+def limit_options(folder: Path, *, may_save: bool, temp: Path) -> list[str]:
+    """Claude Code's start options for a worker without a definition of its own.
+
+    ``temp`` is its folder for temporary files, where files are free as well. As a setting it gives
+    access to files only: skills and instructions in it are not loaded.
+    """
     rules = [
         f"{tool}({command})" for command in ask_first(folder) for tool in ("Bash", "PowerShell")
     ]
@@ -143,9 +160,9 @@ def limit_options(folder: Path, *, may_save: bool) -> list[str]:
         "--permission-mode",
         "auto",
         "--settings",
-        json.dumps({"permissions": {"ask": rules}}),
+        json.dumps({"permissions": {"ask": rules, "additionalDirectories": [str(temp)]}}),
         "--append-system-prompt",
-        INSTRUCTION,
+        INSTRUCTION + _OWN_FOLDER.format(temp=temp),
     ]
     tools = AWAKENING_TOOLS + (MEMORY_TOOLS + PROJECT_TOOLS if may_save else ())
     return [*options, "--allowedTools", ",".join(dict.fromkeys(tools))]

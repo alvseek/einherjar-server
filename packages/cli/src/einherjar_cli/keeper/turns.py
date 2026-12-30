@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from einherjar_cli.keeper import launch, link, records
+from einherjar_cli.keeper import launch, link, records, temporary
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.service import Start
 from einherjar_cli.transport.adapters import TurnRequest, open_argv, resolve_worker_command
@@ -38,10 +38,14 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         raise launch.KeeperError(f"the worker's folder does not exist: {folder}")
     if request.worker is not None:
         write_worker_files(request.worker, files)
+    env, temp = launch.worker_env(request.kind), ""
+    if request.worker is None:  # A definition says all that its worker may do and gets.
+        own = temporary.folder_of(request.session_ref)
+        env, temp = {**env, **temporary.environment(own)}, str(own)
     return Start(
         argv=resolve_worker_command(open_argv(request, folder, files)),
         folder=str(folder),
-        env=launch.worker_env(request.kind),
+        env=env,
         session_ref=request.session_ref,
         kind=request.kind,
         task=request.task,
@@ -53,6 +57,7 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         unwrapped=known.unwrapped if known else False,
         opened=known.opened if known else 0.0,
         is_limited=request.worker is not None,
+        temp=temp,
     )
 
 

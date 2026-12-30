@@ -143,7 +143,8 @@ def test_waiting_for_an_answer_is_not_silence(keep) -> None:
     clock.time += 3600
     allow, keeper._claude.allow = keeper._claude.allow, lambda question: None
     job = Later(keeper, "answer", question=asked["id"], allow=True)
-    until(lambda: keeper.worker.state == "working")
+    # The file follows a moment after the keeper's own state.
+    until(lambda: getattr(records.find_open(REF), "state", None) == "working")
     assert records.find_open(REF).last_sign == clock.time
     allow(question)
     assert job.result()["event"] == "reply"

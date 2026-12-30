@@ -112,6 +112,14 @@ finishes its turn first.)
   keeps its place when you were reading further up.
 - **Folder.** The worker may read and write where it was started, or in `--folder`. On an existing
   session `--folder` moves it.
+- **Temporary files.** Each worker has a folder of its own for them, on Windows
+  `%LOCALAPPDATA%\einherjar\temp\<beginning of its ref>`, elsewhere `temp/` in the config directory.
+  `TEMP`, `TMP` and `TMPDIR` point there, and it reads and writes there without a question. A path
+  or a link that leads out of it asks, and so does the folder of another worker. A shell command can
+  read elsewhere, as before. The folder is removed when Claude Code has deleted the conversation, and
+  not before 30 days without use. `workers` names it from 100 MB on; with `--json`, `temp_bytes`
+  has the size, or `null` when it took more than a second to count. The shared worker keeps one folder for all tasks until it is opened anew. A worker
+  with a definition has none.
 - **Questions.** It asks before it touches another folder, and before commands that reach others or
   cannot be undone. `ask` then returns the question with its id, and `allow` or `deny` goes on.
   Several can be open at once: they are shown one after the other, and an answer returns the next

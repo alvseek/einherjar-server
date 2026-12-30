@@ -16,7 +16,7 @@ from math import ceil
 from pathlib import Path
 
 from einherjar_cli.parent_warming import WarmingStatus
-from einherjar_cli.state.paths import config_dir, default_config_dir
+from einherjar_cli.state.paths import config_dir, local_dir
 from einherjar_cli.tray.windows import desktop_session, ensure_helper, process_birth
 
 _POLL_SECONDS = 0.5
@@ -77,13 +77,7 @@ def read_activity(root: Path, birth: Callable[[int], int | None] = process_birth
 
 
 def _status_root(session: int, icon: str = "workers") -> Path:
-    # A keeper and an icon get the folder by name, also when it is the usual one.
-    if config_dir() != default_config_dir():
-        base = config_dir()
-    else:
-        local_app_data = os.getenv("LOCALAPPDATA") or Path.home() / "AppData" / "Local"
-        base = Path(local_app_data) / "einherjar"
-    root = base / "tray" / str(session)
+    root = local_dir() / "tray" / str(session)
     return (root if icon == "workers" else root / icon).resolve()
 
 
