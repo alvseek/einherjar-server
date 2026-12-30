@@ -65,7 +65,11 @@ def main(keeper_id: str, folder: str) -> None:
             opened.set()
             return {"event": "opened"}, lambda: None
 
-    server = link.Server(keeper_id, key, handle)
+    def talk(line: link.Line) -> None:
+        if keeper is not None:
+            keeper.talk(line)
+
+    server = link.Server(keeper_id, key, handle, talk)
     threading.Thread(target=server.serve, daemon=True).start()
     if not opened.wait(_OPEN_SECONDS):
         return

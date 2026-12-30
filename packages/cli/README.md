@@ -127,6 +127,10 @@ finishes its turn first.)
   Several can be open at once: they are shown one after the other, and an answer returns the next
   one. An answer reaches only the question whose id it names, and only while that one is shown;
   otherwise it is refused and nothing happens. `stop` ends all open questions.
+  A question holds everything that a yes allows: the whole command, and for a change of a file what
+  goes (`-`) and what comes (`+`). `folder:` and `and later:` name what a yes allows beyond that,
+  until the worker is closed. Of a long one the first 3,000 characters are shown, and how many are
+  missing; `einherjar wait <ref> --whole` shows all of it.
   Claude Code judges other commands itself (its `auto` mode). The list of commands catches the usual
   way to write them, not every way: what must be safe for certain has to be out of a worker's reach.
 - **Your own list.** `.einherjar.json` in the folder replaces the built-in list:
@@ -163,6 +167,20 @@ then on voice starts `einherjar connector` each time it is switched on. It shows
 voice's bar, and a worker's question once an agent has brought it to the user with `ask-user`; "stop
 everything" interrupts all workers, and says which one did not react within four seconds. It runs as
 long as voice is on and speaks the lines of `tests/agent-connector.yaml`, so it is not for typing.
+
+The user can also talk to a worker there. A turn belongs to whoever began it:
+
+- While the user is with a worker, its questions are the user's. `ask`, `allow`, `deny`, `ask-user`,
+  `wrap-up` and `close-worker` for it are refused with the reason. `stop` always works.
+- A command that waits for the worker's reply still gets it. When the user interrupts that work, the
+  command ends and says so.
+- The worker is told who speaks: at the user's first words, and when the agent speaks again.
+- The user is there as long as the connection holds. When voice ends or crashes, the worker belongs
+  to the agent again, and an open question goes to whoever began the turn. Nobody closes a worker
+  while the user is with it, not even the hour.
+- A question that is too long for one message, over 150,000 characters, can only be denied there.
+- A worker that client 0.8.0 or older opened cannot be joined. Close it and open it again.
+
 While it runs the client is in use: switch voice off before you install another version. Before you
 remove the client, run `einherjar uninstall --harness joro-voice`.
 

@@ -384,6 +384,7 @@ async def _run(
     *,
     title: str = "",
     warm_parent: bool = False,
+    is_whole: bool = False,
     registry: RegistryClient,
     buffer: PendingBuffer,
     out: TextIO,
@@ -411,7 +412,7 @@ async def _run(
 
     await tracking.close("completed")
     if isinstance(result, WorkerTurn) and result.event != "reply":
-        print(commands.describe(target.ref, result), file=out)
+        print(commands.describe(target.ref, result, is_whole=is_whole), file=out)
         return 0
 
     answer = result.stdout or ""
@@ -687,6 +688,7 @@ async def answer(
         target,
         row,
         lambda: commands.answer_worker(worker, args),
+        is_whole=getattr(args, "whole", False),
         registry=registry,
         buffer=buffer or PendingBuffer(),
         out=out,

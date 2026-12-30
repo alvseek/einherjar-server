@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -21,6 +22,7 @@ import pytest
 from git_repositories import ENV as GIT_ENV
 from git_repositories import commit, git, make, on_remote
 from test_open_claude import REF, Heard, _is_running
+from test_talk import Held
 from test_temporary import link
 
 from einherjar_cli.keeper import records, temporary
@@ -362,3 +364,50 @@ def test_no_claude_is_left_when_its_holder_dies_in_the_middle_of_a_job(tmp_path)
     process.wait()
     time.sleep(2)
     assert not _is_running(pid)
+
+
+def test_the_user_talks_to_it(tmp_path) -> None:
+    """The signals of a turn, words that are confirmed, and nothing that is told twice."""
+    here = tmp_path / "here"
+    here.mkdir()
+    (here / "gone.txt").touch()
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(here), "spawn")
+    limits = limit_options(here, may_save=False, temp=tmp_path / "temp")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limits, "--session-id", ref]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    env = {**ENV, "CLAUDE_CONFIG_DIR": ENV.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))}
+    keeper, line = Keeper(worker, Start(argv, str(here), env, ref, "spawn")), Held()
+
+    def until(kind: str, **fields) -> dict:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            for said in list(line.said):
+                if said["kind"] == kind and all(said.get(k) == v for k, v in fields.items()):
+                    return said
+            time.sleep(0.05)
+        raise AssertionError(line.said)
+
+    try:
+        threading.Thread(target=keeper.talk, args=(line,), daemon=True).start()
+        text = (
+            "Say one short sentence about maps. Then run the Bash command `rm gone.txt`, once. "
+            "Whatever comes of it, then say DONE and nothing else."
+        )
+        say = {"kind": "say", "id": "1", "text": text, "spoken": True, "when": "ask"}
+        line.heard.put(say)
+        question = until("question")["question"]
+        assert question["text"] == "Bash: rm gone.txt"
+        line.heard.put({"kind": "answer", "question": question["id"], "allow": False})
+        until("work", now="answer")
+        kinds = [said["kind"] for said in line.said]
+        assert kinds[:4] == ["joined", "arrived", "work", "work"]
+        now = [said["now"] for said in line.said if said["kind"] == "work"]
+        assert now[:3] == ["began", "his", "asked"] and {"writes", "wants", "tool"} <= set(now)
+        replies = [said["text"] for said in line.said if said["kind"] == "reply"]
+        assert len(replies) == len(set(replies)) and "DONE" in replies[-1]
+        assert (here / "gone.txt").exists()
+    finally:
+        print(json.dumps(line.said, indent=1))
+        line.heard.put(None)
+        keeper.handle({"do": "kill"})

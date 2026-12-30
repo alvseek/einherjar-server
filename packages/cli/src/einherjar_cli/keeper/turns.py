@@ -22,7 +22,7 @@ class WorkerTurn(subprocess.CompletedProcess):
         self.answer = answer
         self.session_ref = answer.get("session_ref")
         text = answer.get("text", "")
-        is_good = self.event in ("question", "interrupted", "saved", "idle") or (
+        is_good = self.event in ("question", "interrupted", "saved", "idle", "answered") or (
             self.event == "reply" and not answer.get("is_error")
         )
         super().__init__([], 0 if is_good else 1, text if is_good else "", "" if is_good else text)
@@ -58,6 +58,7 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         opened=known.opened if known else 0.0,
         is_limited=request.worker is not None,
         temp=temp,
+        user_spoke=known.user_spoke if known else False,
     )
 
 

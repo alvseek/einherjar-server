@@ -7,6 +7,8 @@ numbered, and whoever waits gets the first one after the moment they began to wa
 Claude can ask several questions at once. They stand in a line, and only the first is shown. An
 answer names the question it is meant for and is refused when that one is not shown any more, so
 that a yes never passes on to a question that nobody saw.
+
+The user can talk to the worker too, see ``talk.py``. An outcome belongs to whoever began its turn.
 """
 
 from __future__ import annotations
@@ -20,9 +22,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from einherjar_cli.keeper import records, temporary
+from einherjar_cli.keeper.asking import also_allowed
 from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, Question, Reply
+from einherjar_cli.keeper.reading import last_said
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
+from einherjar_cli.keeper.talk import CALLER, USER, USER_INTERRUPTED, WithUser
 
 SAVE_AFTER = 55 * 60
 CLOSE_AFTER = 60 * 60
@@ -78,6 +83,8 @@ class Start:
     platform: str = "claude"
     #: Its own folder for temporary files. Empty: it has none.
     temp: str = ""
+    #: The last words it got were the user's own.
+    user_spoke: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,7 +102,7 @@ def _nothing() -> None:
     pass
 
 
-class Keeper:
+class Keeper(WithUser):
     def __init__(
         self,
         worker: OpenWorker,
@@ -107,11 +114,14 @@ class Keeper:
         close_after: float = CLOSE_AFTER,
         wrap_limit: float = WRAP_LIMIT,
     ) -> None:
+        super().__init__()
         self._changed = threading.Condition(threading.RLock())
         self._start = start
         self._now = now
         self._save_after, self._close_after, self._wrap_limit = save_after, close_after, wrap_limit
         self._outcomes: list[dict] = []
+        #: Whose each outcome is.
+        self._owners: list[str] = []
         self._waiting = 0
         self._undelivered: dict | None = None
         #: Every open question, in the order they came.
@@ -132,6 +142,7 @@ class Keeper:
             worker,
             unsaved=start.unsaved,
             unwrapped=start.unwrapped,
+            user_spoke=start.user_spoke,
             opened=start.opened or now(),
             last_work=now(),
         )
@@ -144,6 +155,12 @@ class Keeper:
     def claude_home(self) -> Path:
         """Where this Claude keeps its conversations."""
         return Path(self._start.env.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+    def _said_before(self) -> str:
+        """The last thing it said before this keeper opened it."""
+        with suppress(OSError):
+            return last_said(self.claude_home, self.worker.session_ref)
+        return ""
 
     # --- requests -------------------------------------------------------------------------
 
@@ -162,12 +179,15 @@ class Keeper:
         with self._changed:
             if self._end is not None:
                 return self._ended_answer()
+            if refusal := self._refuse_caller():
+                return refusal
             if self._is_busy:
                 if not request.get("interrupt"):
                     return self._busy()
                 self._interrupt()
             earlier, self._undelivered = self._undelivered, None
-            answer = self._work(request["prompt"], request.get("task") or self.worker.task)
+            prompt = self._of_caller(request["prompt"])
+            answer = self._work(prompt, request.get("task") or self.worker.task)
         if earlier and answer["event"] in ("reply", "question"):
             answer = {**answer, "earlier": earlier.get("text", "")}
         return answer
@@ -177,19 +197,22 @@ class Keeper:
         with self._changed:
             if self._end is not None:
                 return self._ended_answer()
-            if self._is_busy:
-                return self._busy()
+            if self._talk is not None or self._is_busy:
+                return self._refuse_caller() or self._busy()
             self._undelivered = None
             before = self.worker.session_ref
+            self._turn_begins(CALLER)
             self._set(state="working")
-            answer = self._await(lambda: self._claude.send("/clear"))
+            answer = self._await(lambda: self._claude.send("/clear"), of=CALLER)
             if answer["event"] == "reply" and self.worker.session_ref == before:
                 return {"event": "refused", "text": "Claude did not start a new session"}
-            self._set(task="")
+            self._set(task="", user_spoke=False)
             return answer
 
     def _on_answer(self, request: dict) -> dict:
         with self._changed:
+            if refusal := self._refuse_caller():
+                return refusal
             question = self._shown
             if question is None or request.get("question") != question.id:
                 return self._refuse_answer(request.get("question"))
@@ -205,8 +228,14 @@ class Keeper:
                     self._claude.deny(question, reason)
                 self._show_first()
 
+            if self._owner == USER:
+                decide()
+                if self._shown is not None:
+                    return self._asked_answer(self._shown)
+                text = "answered. The user began this turn, so its reply is not for you"
+                return {"event": "answered", "text": text}
             # With another question in line, that is the outcome, and it is there at once.
-            return self._await(decide)
+            return self._await(decide, of=CALLER)
 
     def _on_wait(self, request: dict) -> dict:
         with self._changed:
@@ -215,20 +244,41 @@ class Keeper:
                 return answer
             if self._end is not None:
                 return self._ended_answer()
+            if self._talk is not None:
+                if self._owner == CALLER and self._is_busy:
+                    return self._await(_nothing, of=CALLER)
+                return self._refuse_caller()
             if self._shown is not None:
                 return self._asked_answer(self._shown)
             if not self._is_busy:
                 return {"event": "idle", "text": "this worker has nothing to do"}
-            return self._await(_nothing)
+            if self._owner == CALLER:
+                return self._await(_nothing, of=CALLER)
+            outcome = self._await(_nothing)
+            if outcome["event"] == "question":
+                return outcome
+            return {"event": "idle", "text": "the turn that the user began has ended"}
+
+    def _on_question(self, request: dict) -> dict:
+        """The question that is shown, for whoever only wants to see it."""
+        with self._changed:
+            if self._shown is None:
+                return {"event": "idle", "text": "this worker has no open question"}
+            return self._asked_answer(self._shown)
 
     def _on_stop(self, request: dict) -> dict:
         with self._changed:
             if not self._is_busy:
                 return {"event": "idle", "text": "this worker was not working"}
+            if self._talk is not None:
+                # Whoever stops it wants it to rest.
+                self._give_back(self._talk, "The agent was stopped before it got these words.")
             return self._interrupt()
 
     def _on_with_user(self, request: dict) -> dict:
         with self._changed:
+            if refusal := self._refuse_caller():
+                return refusal
             if self._shown is None or request.get("question") != self._shown.id:
                 return self._refuse_answer(request.get("question"))
             self._set(with_user=True)
@@ -236,14 +286,14 @@ class Keeper:
 
     def _on_save(self, request: dict) -> dict:
         with self._changed:
-            if self._is_busy:
-                return self._busy()
+            if self._talk is not None or self._is_busy:
+                return self._refuse_caller() or self._busy()
             return self._save()
 
     def _on_close(self, request: dict) -> dict:
         with self._changed:
-            if self._is_busy:
-                return self._busy()
+            if self._talk is not None or self._is_busy:
+                return self._refuse_caller() or self._busy()
             report = ""
             if request.get("save", True):
                 answer = self._wrap_up()
@@ -259,7 +309,7 @@ class Keeper:
             self._end = "killed"
             self._claude.kill()
             self._look_what_is_left()
-            self._add({"event": "ended", "text": "this worker was stopped by the user"})
+            self._add({"event": "ended", "text": "this worker was stopped by the user"}, CALLER)
             self._leave()
             return self._closed_answer()
 
@@ -269,26 +319,39 @@ class Keeper:
     def _is_busy(self) -> bool:
         return self.worker.state in ("working", "asking")
 
-    def _begin(self, task: str | None = None) -> None:
+    def _begin(self, owner: str, **changes) -> None:
         self._has_tried_to_save = False
         self._report = None
-        self._show_first(**({} if task is None else {"task": task}))
+        self._turn_begins(owner)
+        self._show_first(**changes)
 
     def _work(self, prompt: str, task: str) -> dict:
-        self._begin(task)
-        return self._await(lambda: self._claude.send(prompt))
+        self._begin(CALLER, task=task)
+        return self._await(lambda: self._claude.send(prompt), of=CALLER)
 
-    def _await(self, act: Callable[[], None], again_after: float | None = None) -> dict:
-        """Do something and wait for the outcome after it."""
+    def _await(
+        self, act: Callable[[], None], again_after: float | None = None, of: str | None = None
+    ) -> dict:
+        """Do something and wait for the outcome after it, or for the one that is ``of`` somebody.
+
+        The end of the worker is everybody's.
+        """
         number = len(self._outcomes)
+
+        def found() -> dict | None:
+            for outcome, owner in zip(self._outcomes[number:], self._owners[number:], strict=True):
+                if of in (None, owner) or outcome["event"] == "ended":
+                    return outcome
+            return None
+
         self._waiting += 1
         try:
             act()
-            while not self._changed.wait_for(lambda: len(self._outcomes) > number, again_after):
+            while (outcome := self._changed.wait_for(found, again_after)) is None:
                 act()
         finally:
             self._waiting -= 1
-        return self._outcomes[number]
+        return outcome
 
     def _interrupt(self) -> dict:
         # Claude takes back its questions one after the other. None is shown meanwhile.
@@ -303,17 +366,22 @@ class Keeper:
         """Show the question that is first in line. Without one, the worker is in ``state``."""
         first = self._questions[0] if self._questions and not self._is_interrupting else None
         is_new = first is not None and first is not self._shown
+        is_other = first is not self._shown
         if first is None:
             changes.update(state=state, question=None, with_user=False)
         else:
             asked = {"id": first.id, "text": first.describe(), "reason": first.reason}
             changes.update(state="asking", question={**asked, "more": len(self._questions) - 1})
             if is_new:
-                changes.update(with_user=False, last_work=self._now())
+                # With nobody else to ask, what the user began is still for the user.
+                is_users = self._owner == USER and self._talk is None
+                changes.update(with_user=is_users, last_work=self._now())
         self._shown = first
         self._set(**changes)
-        if is_new:
-            self._add(self._asked_answer(first))
+        if is_other and self._talk is not None:
+            self._tell_question()
+        elif is_new:
+            self._add(self._asked_answer(first), self._owner)
 
     def _refuse_answer(self, named: str | None) -> dict:
         if self._shown is None:
@@ -330,8 +398,9 @@ class Keeper:
 
     def _send_wrap(self, prompt: str, **how) -> dict:
         self._wrap = Wrap(self._now(), **how)
+        self._turn_begins(CALLER)
         self._set(state="working")
-        return self._await(lambda: self._claude.send(prompt))
+        return self._await(lambda: self._claude.send(prompt), of=CALLER)
 
     def _wrap_up(self) -> dict:
         """What a worker owes before somebody closes it."""
@@ -381,7 +450,8 @@ class Keeper:
 
     def _busy(self) -> dict:
         doing = "waits for an answer" if self.worker.state == "asking" else "is working"
-        return {"event": "busy", "text": f"this worker {doing}: {self.worker.task or 'no title'}"}
+        task = "what the user asked" if self._owner == USER else self.worker.task or "no title"
+        return {"event": "busy", "text": f"this worker {doing}: {task}"}
 
     # --- Claude's words ---------------------------------------------------------------------
 
@@ -394,11 +464,14 @@ class Keeper:
         with self._changed:
             # A command that went to the background has ended, and Claude goes on by itself.
             if self.worker.state == "waiting" and self._end is None:
+                self._turn_begins()
                 self._set(state="working")
 
     def replied(self, reply: Reply) -> None:
         with self._changed:
+            self._tell_end(reply)
             self._is_interrupting = False
+            is_of_user, self._user_interrupts = self._user_interrupts, False
             # A subagent in the background goes on, and what it asks stays open. Claude takes the
             # question back itself when that subagent was stopped too.
             self._questions = [each for each in self._questions if each.is_of_subagent]
@@ -417,10 +490,13 @@ class Keeper:
             if wrap is not None and wrap.repositories is not None and not reply.was_interrupted:
                 self._report = reply
             if reply.was_interrupted:
-                self._add({"event": "interrupted", "text": "this worker was interrupted"})
+                text = USER_INTERRUPTED if is_of_user else "this worker was interrupted"
+                self._add({"event": "interrupted", "text": text}, self._owner)
             else:
-                self._add({"event": "reply", "text": reply.text, "is_error": reply.is_error})
+                outcome = {"event": "reply", "text": reply.text, "is_error": reply.is_error}
+                self._add(outcome, self._owner)
             self._show_first("waiting", **changes)
+            self._deliver()
 
     def asked(self, question: Question) -> None:
         if question.is_routine:
@@ -435,7 +511,7 @@ class Keeper:
                     self._claude.allow(replace(question, offers=()))
                 return
         with self._changed:
-            if self._wrap is not None and self._wrap.is_alone:
+            if self._wrap is not None and self._wrap.is_alone and self._talk is None:
                 with suppress(ClaudeClosed):
                     self._claude.deny(question, NOBODY)
                 return
@@ -454,7 +530,7 @@ class Keeper:
             if self._end is not None:
                 return
             self._end = detail
-            self._add({"event": "ended", "text": f"Claude has ended: {detail}"})
+            self._add({"event": "ended", "text": f"Claude has ended: {detail}"}, CALLER)
             self._leave()
 
     # --- the hour ---------------------------------------------------------------------------
@@ -466,6 +542,8 @@ class Keeper:
                 return
             if self.worker is not self._written:
                 self._publish()
+            if self._talk is not None:
+                return  # Nobody closes it under the user.
             if self._wrap is not None and self._wrap.is_alone:
                 if self._now() - self._wrap.since > self._wrap_limit:
                     self._shut("closed")
@@ -489,7 +567,7 @@ class Keeper:
                 answer = self._save(is_alone=True)
             except ClaudeClosed:
                 return
-            if answer["event"] == "saved":
+            if answer["event"] == "saved" and self._talk is None and not self._is_busy:
                 self._shut("closed")
 
     # --- the end ----------------------------------------------------------------------------
@@ -499,7 +577,7 @@ class Keeper:
         self._set(state="closing")
         self._claude.close()
         self._look_what_is_left()
-        self._add({"event": "ended", "text": f"this worker was {why}"})
+        self._add({"event": "ended", "text": f"this worker was {why}"}, CALLER)
         self._leave()
 
     def _look_what_is_left(self) -> None:
@@ -513,6 +591,8 @@ class Keeper:
         return {"event": "closed", "unsaved": self.worker.unsaved, **told}
 
     def _leave(self) -> None:
+        # Before its file goes: whoever is with it hears it from here first.
+        self._end_talk("This agent has closed.")
         records.remove_open(self.worker.keeper)
         self.finished.set()
 
@@ -525,16 +605,18 @@ class Keeper:
             "event": "question",
             "id": question.id,
             "more": len(self._questions) - 1,
-            "text": question.describe(),
+            "text": question.whole(),
             "reason": question.reason,
             "folders": list(question.folders),
+            "also": also_allowed(question.offers),
         }
 
     # --- keeping others informed --------------------------------------------------------------
 
-    def _add(self, outcome: dict) -> None:
+    def _add(self, outcome: dict, owner: str) -> None:
         self._outcomes.append(outcome)
-        if self._waiting == 0 and outcome["event"] == "reply":
+        self._owners.append(owner)
+        if self._waiting == 0 and outcome["event"] == "reply" and owner == CALLER:
             self._undelivered = outcome
         self._changed.notify_all()
 
@@ -571,6 +653,7 @@ class Keeper:
                     opened=worker.opened,
                     unwrapped=worker.unwrapped,
                     left=worker.left,
+                    user_spoke=worker.user_spoke,
                 )
             )
             self._written = worker

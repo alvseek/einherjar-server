@@ -47,8 +47,8 @@ class NoTranscript(RuntimeError):
     """Claude Code has no transcript of this session."""
 
 
-def _transcript(ref: str) -> Path:
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+def _transcript(ref: str, home: Path | None = None) -> Path:
+    home = home or Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     # The folder is named after where the session last ran, so every folder is looked at.
     found = sorted(home.glob(f"projects/*/{ref}.jsonl"), key=lambda path: path.stat().st_mtime)
     if not found:
@@ -77,8 +77,25 @@ def _parts(line: str) -> list[tuple[str, str]]:
     return parts
 
 
-def write_page(ref: str, title: str) -> Path:
-    """Write the session as a page and return its path. Pages are deleted after two weeks."""
+def last_said(home: Path, ref: str) -> str:
+    """The last thing the worker said in this session, or nothing."""
+    said = ""
+    try:
+        with _transcript(ref, home).open(encoding="utf-8", errors="replace") as lines:
+            for line in lines:
+                if '"assistant"' in line:
+                    for who, text in _parts(line):
+                        said = text.strip() or said if who == "assistant" else said
+    except NoTranscript:
+        return ""
+    return said
+
+
+def write_page(ref: str, title: str, question: str = "") -> Path:
+    """Write the session as a page and return its path. Pages are deleted after two weeks.
+
+    ``question`` is what the worker asks now; the session itself does not hold it.
+    """
     folder = config_dir() / "reading"
     folder.mkdir(parents=True, exist_ok=True)
     for old in folder.glob("*.html"):
@@ -93,6 +110,9 @@ def write_page(ref: str, title: str) -> Path:
                 body.append(
                     f'<section class="{who}">{head}<pre>{html.escape(text)}</pre></section>'
                 )
+    if question:
+        asked = f"<h2>Asks for permission</h2><pre>{html.escape(question)}</pre>"
+        body.append(f'<section class="user">{asked}</section>')
     name = html.escape(title or ref)
     page = folder / f"{ref}.html"
     page.write_text(

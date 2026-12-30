@@ -71,7 +71,17 @@ $defs:
     required: [id, text, for]
     properties:
       id: {type: string, description: Names this question and no other one}
-      text: {type: string, description: "One line, without the agent's name: Bash: git push"}
+      text:
+        type: string
+        description: >
+          Without the agent's name: "Bash: git push". Everything that a yes allows: the whole command, and for a change of a file its path
+          and what changes. Never shortened, and with its line breaks. joro-voice shows all of it, however tall the bar gets, and shows
+          signs that cannot be seen by their number
+      whole:
+        type: boolean
+        description: >
+          true: the text holds everything that a yes allows. Otherwise, and also when it is absent, he is told that something is missing, and
+          with for user only his no is taken. He never allows what he has not seen
       reason: {type: string}
       for:
         enum: [show, user]
@@ -111,8 +121,9 @@ $defs:
   leave:
     step: 3
     description: >
-      He is no longer with it. Has no answer. Words of his that are not in the conversation yet come back as `returned`. If the agent has
+      He is no longer with it. Words of his that are not in the conversation yet come back as `returned`. If the agent has
       an open question, it goes to whoever began the turn, and `question` is sent again as for an agent that he has not joined.
+      Without a note it has no answer.
     type: object
     required: [kind, agent, note]
     properties:
@@ -121,8 +132,9 @@ $defs:
       note:
         type: boolean
         description: >
-          true: the agent writes a note for the one who started it, and it is sent as `note`. Only when `can` names note (step 4).
-          false: it is not asked for one
+          true: the agent writes a note for the one who started it. Only when `can` names note, and only when the two talked (step 4).
+          false: it is not asked for one, and nobody is told that there was a talk; joro-voice tells that itself
+      id: {type: string, description: "With note true, always: comes back in `note`. Used once, also not for a `say`"}
   say:
     step: 3
     description: >
@@ -161,8 +173,8 @@ $defs:
   page:
     step: 3
     description: >
-      He wants to read the conversation of the agent he has joined. The connector writes it anew and answers `page_ready`, or `refused`, within 10
-      seconds. It opens nothing itself.
+      He wants to read the conversation of the agent he has joined. The connector writes it anew, with the open question whole at its end, and
+      answers `page_ready`, or `refused`, within 10 seconds. It opens nothing itself.
     type: object
     required: [kind, agent]
     properties: {kind: {const: page}, agent: {type: string}}
@@ -310,10 +322,24 @@ $defs:
       earlier: {type: boolean, description: "true: the last thing it said before he joined"}
   note:
     step: 4
-    description: The note that `leave` asked for, within two minutes. null when the agent wrote none
+    description: >
+      The answer to a `leave` with note true: exactly one with its id, whatever happens, within two minutes after the agent is free to
+      write it. An agent in the middle of a turn may be asked in it, or when it ends; until then its state in `here` is working. Sent before
+      an agent that closes is gone from `here`; after that joro-voice takes none any more. joro-voice hands it to the conversation
+      at home, marked as written by the agent and not by the user.
     type: object
-    required: [kind, agent, text]
-    properties: {kind: {const: note}, agent: {type: string}, text: {type: [string, "null"]}}
+    required: [kind, agent, id, text, changed]
+    properties:
+      kind: {const: note}
+      agent: {type: string}
+      id: {type: string}
+      text: {type: [string, "null"], description: "What was decided, what changed and what is open, short. null: none came"}
+      changed:
+        type: [array, "null"]
+        items: {type: string}
+        description: >
+          Each instruction of the one who started the agent that the user changed, with what holds now. An empty list only when the agent says
+          that he changed none. null: it did not say, and home is told that too
   page_ready:
     step: 3
     description: The conversation of this agent, and of no other, as a file. joro-voice opens .md in his editor and .html with the program that Windows uses for it
@@ -339,7 +365,10 @@ rules:
     - A joined agent is not closed for having had nothing to do.
     - The first words he says after `join` tell the agent that the user himself speaks now, and the next message of somebody else that he does not any more.
   step 4:
-    - "The note says what was decided, what changed and what is open, and always which instruction of the one who started the agent he changed."
+    - "The note is asked for in a turn of its own, or in the one that runs. The agent is asked for the text and for the list of changed instructions, separately, so that the second is never forgotten."
+    - "That turn has no other effect: nothing is told to anybody but in `note`. If he joins the agent again meanwhile, its `work` is told as always, and what it writes for the note is not a `reply`."
+    - Questions that come up in the turn of the note are refused by the connector. Writing a note needs no permission.
+    - "Whether he keeps the talk to himself is not told to the connector. It is a `leave` without a note, and joro-voice tells home that they talked."
 
 conversation:
   # One talk from beginning to end. "<" is joro-voice, ">" the connector.
@@ -355,12 +384,21 @@ conversation:
   - '> {"kind": "arrived", "agent": "aa75", "id": "2"}'
   - '> {"kind": "work", "agent": "aa75", "now": "began", "seconds": 0}'
   - '> {"kind": "work", "agent": "aa75", "now": "his"}'
-  - '> {"kind": "question", "agent": "aa75", "question": {"id": "q1", "text": "Bash: rm build.log", "for": "user"}}'
+  - '> {"kind": "question", "agent": "aa75", "question": {"id": "q1", "text": "Bash: rm build.log", "whole": true, "for": "user"}}'
   - '< {"kind": "answer", "agent": "aa75", "question": "q1", "allow": true}'
   - '> {"kind": "question", "agent": "aa75", "question": null}'
   - '> {"kind": "reply", "agent": "aa75", "text": "**Done**. I use the other map."}'
   - '> {"kind": "work", "agent": "aa75", "now": "answer"}'
   - '< {"kind": "leave", "agent": "aa75", "note": false}'
+
+conversation_with_note:
+  # The end of a talk when `can` names note.
+  - '< {"kind": "join", "agent": "aa75"}'
+  - '> {"kind": "joined", "agent": "aa75"}'
+  - '< {"kind": "say", "agent": "aa75", "id": "1", "text": "Use the other map.", "spoken": true, "when": "ask"}'
+  - '> {"kind": "arrived", "agent": "aa75", "id": "1"}'
+  - '< {"kind": "leave", "agent": "aa75", "note": true, "id": "2"}'
+  - '> {"kind": "note", "agent": "aa75", "id": "2", "text": "He wants the other map.", "changed": ["Map: the other one instead of the first"]}'
 
 # ---- each line is valid as it stands; both sides test against them ----------------------------------------
 examples:
@@ -376,6 +414,7 @@ examples:
     - '{"kind": "stop", "id": "9", "scope": "reply", "agent": "aa750f2d"}'
     - '{"kind": "say", "agent": "aa750f2d", "id": "10", "text": "/compact", "spoken": false, "when": "after"}'
     - '{"kind": "leave", "agent": "aa750f2d", "note": false}'
+    - '{"kind": "leave", "agent": "aa750f2d", "note": true, "id": "11"}'
   from_connector:
     - '{"kind": "ready", "protocol": 1, "can": ["stop", "questions"], "replaces": ["workers"]}'
     - '{"kind": "here", "agents": []}'
@@ -387,7 +426,7 @@ examples:
     - '{"kind": "joined", "agent": "aa750f2d"}'
     - '{"kind": "refused", "to": "join", "agent": "aa750f2d", "code": "older", "why": "Unreal was started by an older version. Close it and start it again."}'
     - '{"kind": "refused", "to": "answer", "agent": "aa750f2d", "question": "3f9c21", "code": "over", "why": "That question is no longer open."}'
-    - '{"kind": "question", "agent": "aa750f2d", "question": {"id": "3f9c22", "text": "Bash: rm build.log", "for": "user"}}'
+    - '{"kind": "question", "agent": "aa750f2d", "question": {"id": "3f9c22", "text": "Bash: rm build.log", "whole": true, "for": "user"}}'
     - '{"kind": "busy", "agent": "aa750f2d", "id": "8", "state": "working", "task": "build the arena"}'
     - '{"kind": "waiting", "agent": "aa750f2d", "id": "8"}'
     - '{"kind": "arrived", "agent": "aa750f2d", "id": "8"}'
@@ -400,4 +439,6 @@ examples:
     - '{"kind": "reply", "agent": "aa750f2d", "text": "**Done**. I use the other map."}'
     - '{"kind": "page_ready", "agent": "aa750f2d", "path": "C:\\Users\\someone\\page.html"}'
     - '{"kind": "left", "agent": "aa750f2d", "why": "Unreal has closed."}'
-    - '{"kind": "note", "agent": "aa750f2d", "text": "He decided to use the other map. Open: the lights."}'
+    - '{"kind": "note", "agent": "aa750f2d", "id": "11", "text": "He decided to use the other map. Open: the lights.", "changed": ["Map: the other one instead of the first"]}'
+    - '{"kind": "note", "agent": "aa750f2d", "id": "12", "text": "He asked how far it is. Nothing was decided.", "changed": []}'
+    - '{"kind": "note", "agent": "aa750f2d", "id": "13", "text": null, "changed": null}'

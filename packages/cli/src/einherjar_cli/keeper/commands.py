@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import TextIO
 
 from einherjar_cli.keeper import link, records, temporary
+from einherjar_cli.keeper.asking import for_terminal
 from einherjar_cli.keeper.reading import NoTranscript, write_page
 from einherjar_cli.keeper.records import OpenWorker
 from einherjar_cli.keeper.turns import WorkerTurn, ask_keeper
@@ -21,6 +22,7 @@ LOCAL = ("workers", "stop", "close-worker", "ask-user", "read")
 ANSWERS = ("allow", "deny", "wait")
 _LISTED_DAYS = 7
 _LISTED_CALLS = 3
+_SHORT = 300
 #: From here on the list says how much a worker has in its folder for temporary files.
 _MANY_BYTES = 100_000_000
 
@@ -42,6 +44,7 @@ def add_parsers(sub) -> None:
     deny_p.add_argument("reason", nargs="?", default="")
     wait_p = sub.add_parser("wait", help="wait for what an open worker says next")
     wait_p.add_argument("ref")
+    wait_p.add_argument("--whole", action="store_true", help="show a long question to its end")
 
     user_p = sub.add_parser("ask-user", help="mark a worker's question as brought to the user")
     user_p.add_argument("ref")
@@ -59,18 +62,20 @@ def add_parsers(sub) -> None:
     )
 
 
-def describe(ref: str, turn: WorkerTurn) -> str:
-    """What came of a message when it was not a reply."""
+def describe(ref: str, turn: WorkerTurn, *, is_whole: bool = False) -> str:
+    """What came of a message when it was not a reply. ``is_whole``: however long it is."""
     ref = turn.session_ref or ref
     if turn.event == "question":
         lines = [
             f"ref:        {ref}",
             "status:     asks for permission, and waits",
-            f"question:   {turn.answer['text']}",
+            f"question:   {for_terminal(turn.answer['text'], ref, is_whole)}",
         ]
         if turn.answer.get("reason"):
             lines.append(f"reason:     {turn.answer['reason']}")
         lines += [f"folder:     {folder}" for folder in turn.answer.get("folders", ())]
+        # A yes allows this too, until the worker is closed.
+        lines += [f"and later:  {each}" for each in turn.answer.get("also", ())]
         if turn.answer.get("more"):
             lines.append(f"behind it:  {turn.answer['more']} more, shown once this is answered")
         this = f"{ref} {turn.answer.get('id', '')}"
@@ -222,6 +227,7 @@ def _list(as_json: bool, out: TextIO) -> int:
             "idle_minutes": round((now - worker.last_work) / 60),
             "question": getattr(worker, "question", None),
             "left": worker.left or None,
+            "is_joined": getattr(worker, "is_joined", False),
             "silent_minutes": silent.get(worker.session_ref),
             "unfinished": getattr(worker, "unfinished", None),
             "temp_bytes": sizes.get(worker.session_ref),
@@ -240,12 +246,15 @@ def _list(as_json: bool, out: TextIO) -> int:
             f"{saved:<9}  {row['idle_minutes']:>5} min  {records.title(worker)}  {row['folder']}",
             file=out,
         )
+        if getattr(worker, "is_joined", False):
+            print("    the user is talking to it", file=out)
         if row["silent_minutes"] is not None and (silence := _describe_silence(worker, now)):
             print(f"    {silence}", file=out)
         if row["question"]:
             asked = row["question"]
             more = f"  (and {asked['more']} more behind it)" if asked.get("more") else ""
-            print(f"    asks {asked.get('id', '')}: {asked['text']}{more}", file=out)
+            text = " ".join(asked["text"].split())
+            print(f"    asks {asked.get('id', '')}: {text[:_SHORT]}{more}", file=out)
         if row["left"]:
             print(f"    left in its folder: {row['left']}", file=out)
         if (row["temp_bytes"] or 0) >= _MANY_BYTES:

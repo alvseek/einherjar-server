@@ -86,6 +86,13 @@ class Running:
             pass
         return message
 
+    def until(self, kind: str, **fields) -> dict:
+        """The next message of this kind with these fields. What comes before it is let go."""
+        while True:
+            message = self.next()
+            if message["kind"] == kind and all(message.get(k) == v for k, v in fields.items()):
+                return message
+
     def is_quiet(self, seconds: float = 1.2) -> bool:
         try:
             pytest.fail(f"unexpected: {self._lines.get(timeout=seconds)}")
@@ -107,7 +114,7 @@ def hello(connector: Running) -> dict:
     assert ready == {
         "kind": "ready",
         "protocol": 1,
-        "can": ["stop", "questions"],
+        "can": ["stop", "questions", "talk", "page"],
         "replaces": ["workers"],
     }
     return connector.next()
@@ -149,7 +156,8 @@ def test_only_a_question_that_was_brought_to_the_user_is_sent(connector: Running
     assert hello(connector)["agents"][0]["state"] == "asking"
     assert connector.is_quiet()
     records.write_open(replace(worker, with_user=True))
-    asked = {"id": "3f9c21", "text": "Bash: git push origin", "reason": "", "for": "show"}
+    # No keeper answers here, as with an older one, so that is not known to be all of it.
+    asked = {"id": "3f9c21", "text": QUESTION["text"], "reason": "", "whole": False, "for": "show"}
     assert connector.next(1) == {"kind": "question", "agent": A, "question": asked}
     # The next one of the same worker has not been brought to the user.
     second = {**QUESTION, "id": "77aa00"}
@@ -179,7 +187,10 @@ async def test_a_real_question_is_seen_once_it_is_brought_to_the_user(
     await shell.do("ask-user", ref, asked)
     seen = await asyncio.to_thread(connector.next)
     assert (seen["agent"], seen["question"]["id"]) == (ref, asked)
-    assert seen["question"]["text"] == "Write: /elsewhere/a.txt"
+    assert (seen["question"]["text"], seen["question"]["whole"]) == (
+        "Write: /elsewhere/a.txt",
+        True,
+    )
 
 
 async def test_stop_everything_interrupts_all_and_leaves_them_open(
@@ -246,14 +257,24 @@ def test_it_ends_with_its_input_also_while_it_stops_workers(connector: Running, 
     assert time.monotonic() - began < 3
 
 
+def test_every_message_about_an_agent_that_is_not_there_gets_its_answer(connector) -> None:
+    hello(connector)
+    for line in CONTRACT["examples"]["to_connector"]:
+        message = json.loads(line)
+        connector.tell(message)
+        answers = {"join": "refused", "answer": "refused", "page": "refused", "say": "returned"}
+        if message["kind"] in answers or message["kind"] == "stop":
+            answer = connector.next()
+            assert answer["kind"] == answers.get(message["kind"], "stopped"), message
+            assert answer.get("id") == message.get("id")
+
+
 def test_what_it_does_not_know_is_ignored(connector: Running) -> None:
     connector.tell(b"no json")
     connector.tell(b"[1]")
     hello(connector)
-    for line in CONTRACT["examples"]["to_connector"]:
-        message = json.loads(line)
-        if message.get("scope") != "everything":
-            connector.tell(message)
+    for message in ({"kind": "dance"}, {}, {"kind": "say"}, {"kind": "join", "who": "x"}):
+        connector.tell(message)
     assert connector.is_quiet()
     connector.tell({"kind": "stop", "id": "8", "scope": "everything", "new": 1})
     assert connector.next()["id"] == "8"

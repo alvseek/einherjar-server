@@ -71,16 +71,16 @@ REAL.add(_plain(voice.connectors_folder().parent))
 os.environ[CONNECTORS] = str(Path(tempfile.gettempdir()) / "einherjar-tests-without-voice")
 voice.connectors_folder = _guard(voice.connectors_folder)
 
-_call = link.call
+_connect = link.connect
 
 
-def _call_no_real_one(keeper: str, key: str, request: dict) -> dict:
+def _connect_no_real_one(keeper: str, key: str):
     if any((real / "open" / f"{keeper}.json").exists() for real in REAL):
-        pytest.fail(f"a test sent {request.get('do')!r} to a real worker")
-    return _call(keeper, key, request)
+        pytest.fail("a test sent a message to a real worker")
+    return _connect(keeper, key)
 
 
-link.call = _call_no_real_one
+link.connect = _connect_no_real_one
 
 
 def check() -> None:

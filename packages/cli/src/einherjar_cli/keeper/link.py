@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import stat
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import suppress
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client, Listener
@@ -42,11 +43,73 @@ def _socket_dir() -> Path:
     return folder
 
 
+class Line:
+    """A connection that stays open, with messages both ways as they come.
+
+    Each side reads on one thread, which also closes the connection: closing it under a thread that
+    reads would leave that one hanging. So the side that has finished says so with ``END``, and the
+    other one closes.
+    """
+
+    END = {"kind": "end"}
+
+    def __init__(self, connection) -> None:
+        self._connection = connection
+        self._out: queue.Queue[dict | None] = queue.Queue()
+        self._writer = threading.Thread(target=self._write, daemon=True)
+        self._writer.start()
+
+    def send(self, message: dict) -> None:
+        """Never waits, and never fails: a lost connection shows in what is read."""
+        self._out.put(message)
+
+    def _write(self) -> None:
+        with suppress(OSError, ValueError):
+            while (message := self._out.get()) is not None:
+                text = json.dumps(message, ensure_ascii=False)
+                self._connection.send_bytes(text.encode("utf-8", errors="replace"))
+
+    def receive(self, seconds: float) -> dict | None:
+        """One message. ``None``: none came in time, or the connection is lost."""
+        try:
+            return (
+                json.loads(self._connection.recv_bytes())
+                if self._connection.poll(seconds)
+                else None
+            )
+        except (EOFError, OSError, ValueError):
+            return None
+
+    def __iter__(self) -> Iterator[dict]:
+        while True:
+            try:
+                message = json.loads(self._connection.recv_bytes())
+            except (EOFError, OSError, ValueError):
+                return
+            if message == self.END:
+                return
+            yield message
+
+    def close(self) -> None:
+        self._out.put(None)
+        self._writer.join(1)
+        with suppress(OSError):
+            self._connection.close()
+
+
 class Server:
     def __init__(
-        self, keeper: str, key: str, handle: Callable[[Request], tuple[Answer, Callable]]
+        self,
+        keeper: str,
+        key: str,
+        handle: Callable[[Request], tuple[Answer, Callable]],
+        talk: Callable[[Line], None] | None = None,
     ) -> None:
-        """``handle`` gives the answer, and what to do when it could not be delivered."""
+        """``handle`` gives the answer, and what to do when it could not be delivered.
+
+        ``talk`` gets the connection of a request to join, until it is over.
+        """
+        self._talk = talk
         self._address = address_of(keeper)
         self._key = key.encode()
         self._handle = handle
@@ -76,6 +139,13 @@ class Server:
                 request = json.loads(connection.recv_bytes())
             except (EOFError, OSError, ValueError):
                 return
+            if request.get("do") == "join" and self._talk is not None:
+                line = Line(connection)
+                try:
+                    self._talk(line)
+                finally:
+                    line.close()
+                return
             answer, undelivered = self._handle(request)
             try:
                 connection.send_bytes(json.dumps(answer, ensure_ascii=False).encode("utf-8"))
@@ -95,10 +165,18 @@ class Server:
                 os.unlink(self._address)
 
 
+def connect(keeper: str, key: str):
+    """The only way to a keeper."""
+    try:
+        return Client(address_of(keeper), authkey=key.encode())
+    except (OSError, EOFError, AuthenticationError) as exc:
+        raise NotReachable(f"the worker's keeper does not answer: {exc}") from exc
+
+
 def call(keeper: str, key: str, request: Request) -> Answer:
     """Send one request and wait for its answer."""
     try:
-        with Client(address_of(keeper), authkey=key.encode()) as connection:
+        with connect(keeper, key) as connection:
             connection.send_bytes(json.dumps(request, ensure_ascii=False).encode("utf-8"))
             answer = json.loads(connection.recv_bytes())
             with suppress(OSError):

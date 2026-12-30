@@ -65,6 +65,7 @@ def ask(
     path="/elsewhere/a.txt",
     command=None,
     agent=None,
+    given=None,
     **why,
 ):
     why = why or {"decision_reason": "Path is outside allowed working directories"}
@@ -77,7 +78,7 @@ def ask(
             **({"agent_id": agent} if agent else {}),
             "subtype": "can_use_tool",
             "tool_name": tool,
-            "input": {"command": command} if command else {"file_path": path},
+            "input": given or ({"command": command} if command else {"file_path": path}),
             "permission_suggestions": offers,
             **why,
         },
@@ -124,15 +125,55 @@ def take_back(request_ids):
         arrived.notify_all()
 
 
+#: What to do for a text, as `learn` was told.
+scripts = {}
+
+
+def play(steps):
+    """[["say", text], ["ask", command], ["tool", name], ["hang"], ["end", text],
+    ["call", tool, input]]"""
+    say(type="system", subtype="status", status="requesting")
+    for what, *more in steps:
+        if what == "say":
+            piece = {"type": "content_block_delta", "delta": {"type": "text_delta"}}
+            say(type="stream_event", event=piece)
+            say(type="assistant", message={"content": [{"type": "text", "text": more[0]}]})
+        elif what == "ask":
+            if ask(uuid.uuid4().hex, tool="Bash", command=more[0]) is None:
+                return finish(None, "error_during_execution")
+        elif what == "call":
+            if ask(uuid.uuid4().hex, tool=more[0], given=more[1]) is None:
+                return finish(None, "error_during_execution")
+        elif what == "tool":
+            block = {"type": "tool_use", "id": uuid.uuid4().hex, "name": more[0], "input": {}}
+            say(type="assistant", message={"content": [block]})
+        elif what == "hang":
+            stopped.wait()
+            return finish(None, "error_during_execution")
+        elif what == "end":
+            return finish(more[0], *more[1:])
+
+
 def turn(text):
     global session
+    heard_text = text
+    # Who speaks, and that it was spoken, are for the agent to read.
+    if text.startswith("[The "):
+        text = text.partition("\n")[2]
+    text = text.removeprefix("[spoken] ")
+    if text in scripts:
+        heard.append(heard_text)
+        return play(scripts[text])
     say(type="assistant", message={"content": [{"type": "text", "text": "..."}]})
     word, _, rest = text.partition(" ")
     if word == "/clear":
         session = str(uuid.uuid4())
         heard.clear()
         return finish("")
-    heard.append(text)
+    heard.append(heard_text)
+    if word == "learn":
+        scripts.update(json.loads(rest))
+        return finish("")
     if word == "long":
         stopped.wait()
         return finish(None, "error_during_execution")
@@ -226,9 +267,11 @@ def work():
     while True:
         with arrived:
             arrived.wait_for(lambda: queue)
-            text = queue.pop(0)
+            text, key = queue.pop(0)
         if text is None:
             return
+        if key:
+            say(type="command_lifecycle", command_uuid=key, state="started")
         stopped.clear()
         turn(text)
 
@@ -239,7 +282,7 @@ for line in sys.stdin.buffer:
     message = json.loads(line)
     with arrived:
         if message["type"] == "user":
-            queue.append(message["message"]["content"])
+            queue.append((message["message"]["content"], message.get("uuid")))
         elif message["type"] == "control_response":
             response = message["response"]
             decisions[response["request_id"]] = response.get("response")
@@ -250,5 +293,5 @@ for line in sys.stdin.buffer:
             stopped.set()
         arrived.notify_all()
 with arrived:
-    queue.append(None)
+    queue.append((None, None))
     arrived.notify_all()

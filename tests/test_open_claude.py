@@ -24,12 +24,23 @@ class Heard:
     def __init__(self) -> None:
         self.events: queue.Queue = queue.Queue()
         self.unfinished: list[tuple[str, ...]] = []
+        self.words: list[str] = []
+        self.work: list[tuple] = []
 
     def heard(self, unfinished) -> None:
         self.unfinished.append(unfinished)
 
     def busy(self) -> None:
         pass
+
+    def taken(self, key) -> None:
+        pass
+
+    def said(self, text) -> None:
+        self.words.append(text)
+
+    def works(self, now, name=None, count=None) -> None:
+        self.work.append((now, name, count))
 
     def replied(self, reply) -> None:
         self.events.put(reply)

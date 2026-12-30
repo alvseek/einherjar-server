@@ -61,6 +61,10 @@ class OpenWorker:
     agent: str | None = None
     #: Only Claude Code workers stay open, so a file without it says the same.
     platform: str = "claude"
+    #: The user talks to it now, through another program.
+    is_joined: bool = False
+    #: The last words it got were the user's own.
+    user_spoke: bool = False
 
     def silent_minutes(self, now: float) -> int | None:
         """For how long nothing was seen of it. ``None``: it does not work, or it is not known."""
@@ -92,6 +96,7 @@ class KnownWorker:
     left: str = ""
     agent: str | None = None
     platform: str = "claude"
+    user_spoke: bool = False
 
 
 def open_dir() -> Path:
