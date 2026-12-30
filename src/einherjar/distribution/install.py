@@ -65,7 +65,10 @@ def _available(fields: dict[str, object], metadata_url: str) -> str:
         "Then:\n\n"
         "    einherjar login                        # sign in once; it refreshes afterwards\n"
         "    einherjar install --harness opencode   # optional: register this server's MCP face\n"
-        "    einherjar install --harness claude\n\n"
+        "    einherjar install --harness claude\n"
+        "    einherjar install --harness joro-voice # optional: show workers in Joro's voice\n\n"
+        "On Windows, close every worker and switch Joro's voice off before you replace the\n"
+        "client: one that is in use cannot be replaced whole.\n\n"
         "The download and this metadata are public. Only the registry calls need the sign-in.\n\n"
         + _LOCATIONS
     )

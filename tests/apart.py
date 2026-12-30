@@ -6,6 +6,7 @@ the variable before it was put back and ended two real workers. So this does not
 - importing it guards the client's own function for that folder: in this process it fails the test
   instead of returning the real one, however the environment was changed;
 - no message goes to a keeper that has a file in the real folder;
+- Joro's voice starts what lies in its `connectors` folder, so that one is guarded in the same way;
 - without a test's own setting, the variable names a folder that does not exist, for children too.
 """
 
@@ -23,6 +24,7 @@ import pytest
 from einherjar_cli.state import paths
 
 VARIABLE = "EINHERJAR_CONFIG_DIR"
+CONNECTORS = "JORO_VOICE_CONNECTORS"
 
 
 def _plain(folder: Path | str) -> Path:
@@ -44,7 +46,7 @@ REAL = {
 def refuse_real(folder: Path | str) -> None:
     plain = _plain(folder)
     if any(plain == real or real in plain.parents for real in REAL):
-        pytest.fail(f"a test reached for the real Einherjar folder: {plain}")
+        pytest.fail(f"a test reached for the real Einherjar folder or Joro's voice: {plain}")
 
 
 def _guard(function: Callable[[], Path]) -> Callable[[], Path]:
@@ -61,7 +63,13 @@ if not hasattr(paths, "is_guarded"):
     paths.config_dir = _guard(paths.config_dir)
     paths.is_guarded = True
 
-from einherjar_cli.keeper import link, records  # noqa: E402 - they take the guarded function
+from einherjar_cli.install import voice  # noqa: E402 - from here on all take the guarded function
+from einherjar_cli.keeper import link, records  # noqa: E402
+
+os.environ.pop(CONNECTORS, None)
+REAL.add(_plain(voice.connectors_folder().parent))
+os.environ[CONNECTORS] = str(Path(tempfile.gettempdir()) / "einherjar-tests-without-voice")
+voice.connectors_folder = _guard(voice.connectors_folder)
 
 _call = link.call
 

@@ -174,11 +174,21 @@ def remove_open(keeper: str) -> None:
     remove(open_dir() / f"{keeper}.json")
 
 
+def _load_open(path: Path) -> OpenWorker | None:
+    """Windows can refuse to read a file at the moment it is replaced, and nobody may be missed."""
+    for attempt in range(5):
+        worker = _load(path, OpenWorker)
+        if worker is not None or not path.exists():
+            return worker
+        time.sleep(0.01 * attempt)
+    return None
+
+
 def open_workers() -> list[OpenWorker]:
     """The open workers, the latest first. The file of a keeper that died is removed."""
     found = []
     for path in open_dir().glob("*.json"):
-        worker = _load(path, OpenWorker)
+        worker = _load_open(path)
         if worker is None:
             continue
         if process_birth(worker.pid) != worker.birth:

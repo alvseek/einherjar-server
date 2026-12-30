@@ -1,6 +1,6 @@
 """No test can reach the real Einherjar, shown with a made-up one that a second pytest takes for it.
 
-APPDATA, or XDG_CONFIG_HOME, of that second pytest points to a folder with one open worker. It is a
+The user folders of that second pytest are a folder with one open worker. It is a
 stand-in that only notes what it is asked.
 """
 
@@ -18,6 +18,7 @@ import pytest
 from einherjar_cli.keeper import link, records
 
 KEEPER = "apart0stand0in"
+MADE_UP = ("APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME")
 WAYS = {
     "the clean-up after a changed variable": """
 def test_it(monkeypatch):
@@ -40,6 +41,11 @@ def test_it():
 def test_it():
     apart.end_workers(paths.default_config_dir())
 """,
+    "the connectors of voice": """
+def test_it(monkeypatch):
+    monkeypatch.delenv("JORO_VOICE_CONNECTORS")
+    voice.announce()
+""",
     "the variable put away for the whole run": """
 def test_it():
     import os
@@ -49,6 +55,7 @@ def test_it():
 HEAD = """
 import apart
 from einherjar_cli.cli import build_parser
+from einherjar_cli.install import voice
 from einherjar_cli.keeper import commands, link
 from einherjar_cli.state import paths
 """
@@ -78,9 +85,9 @@ def run_inside(tmp_path: Path, body: str) -> subprocess.CompletedProcess:
     (tmp_path / "inside").mkdir()
     (tmp_path / "inside" / "test_inside.py").write_text(HEAD + body, encoding="utf-8")
     env = {**os.environ, "PYTHONPATH": str(Path(__file__).parent)}
-    del env["EINHERJAR_CONFIG_DIR"]
+    del env["EINHERJAR_CONFIG_DIR"], env["JORO_VOICE_CONNECTORS"]
     # With this the second pytest cannot know the real folder of whoever runs the tests.
-    env.update(dict.fromkeys(("APPDATA", "XDG_CONFIG_HOME"), str(tmp_path / "home")))
+    env.update(dict.fromkeys(MADE_UP, str(tmp_path / "home")))
     options = ["-q", "-p", "conftest", "-p", "no:cacheprovider", f"--basetemp={tmp_path / 'b'}"]
     return subprocess.run(
         [sys.executable, "-m", "pytest", *options, "--rootdir=.", "test_inside.py"],

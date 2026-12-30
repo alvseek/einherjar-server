@@ -55,6 +55,8 @@ einherjar sessions [--project P] [--status S]    # list recorded consults
 einherjar wrap-up <session-ref>                  # let an awakened agent save its memory
 einherjar install --harness opencode             # register the served MCP server in a harness
 einherjar install --harness claude
+einherjar install --harness joro-voice           # show the workers in Joro's voice
+einherjar uninstall --harness joro-voice         # undo that, before the client is removed
 ```
 
 `ask` takes an agent name — which awakens as that agent — or a session reference,
@@ -152,6 +154,17 @@ The worker finds its kind, `ask`, `spawn` or `shared`, in the variable `EINHERJA
 hooks and mods can tell whether it may save memories.
 
 OpenCode workers run once for each message, as before, and none of this applies to them.
+
+### Joro's voice
+
+`einherjar install --harness joro-voice` writes `einherjar.json` into
+`%LOCALAPPDATA%\Joro\voice\connectors`, and nothing at all where Joro's voice is not installed. From
+then on voice starts `einherjar connector` each time it is switched on. It shows the open workers in
+voice's bar, and a worker's question once an agent has brought it to the user with `ask-user`; "stop
+everything" interrupts all workers, and says which one did not react within four seconds. It runs as
+long as voice is on and speaks the lines of `tests/agent-connector.yaml`, so it is not for typing.
+While it runs the client is in use: switch voice off before you install another version. Before you
+remove the client, run `einherjar uninstall --harness joro-voice`.
 
 ### Worker definitions
 

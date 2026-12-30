@@ -787,8 +787,15 @@ def build_parser() -> argparse.ArgumentParser:
     sessions_p.add_argument("--project", default=None)
     sessions_p.add_argument("--status", default=None)
 
-    install_p = sub.add_parser("install", help="wire the MCP server into a harness")
-    install_p.add_argument("--harness", choices=["claude", "opencode"], required=True)
+    install_p = sub.add_parser(
+        "install", help="wire the MCP server into a harness, or the workers into Joro's voice"
+    )
+    install_p.add_argument("--harness", choices=["claude", "opencode", "joro-voice"], required=True)
+
+    uninstall_p = sub.add_parser("uninstall", help="undo an install that would outlive the client")
+    uninstall_p.add_argument("--harness", choices=["joro-voice"], required=True)
+
+    sub.add_parser("connector", help="for Joro's voice, which starts it: speaks JSON lines")
 
     return parser
 
@@ -838,9 +845,16 @@ async def _main(args: argparse.Namespace) -> int:
         return 0
 
     if args.command == "install":
-        from einherjar_cli.install.harness import install_for
+        from einherjar_cli.install import harness, voice
 
-        print(install_for(args.harness))
+        is_voice = args.harness == "joro-voice"
+        print(voice.announce() if is_voice else harness.install_for(args.harness))
+        return 0
+
+    if args.command == "uninstall":
+        from einherjar_cli.install import voice
+
+        print(voice.withdraw())
         return 0
 
     if args.command == "result":
@@ -904,6 +918,10 @@ async def _main(args: argparse.Namespace) -> int:
 
 def main() -> None:
     args = build_parser().parse_args()
+    if args.command == "connector":
+        from einherjar_cli.keeper import connector
+
+        connector.run()
     raise SystemExit(asyncio.run(_main(args)))
 
 
