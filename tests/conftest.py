@@ -5,10 +5,11 @@ from __future__ import annotations
 import os
 import sys
 import time
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Callable
 
+import apart  # First: it guards the real folder before anything else can ask for it.
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -31,33 +32,37 @@ CONTENT_ROOT = Path(
 )
 
 
-@pytest.fixture(autouse=True)
-def no_real_claude(isolated_config: None, monkeypatch: pytest.MonkeyPatch):
-    """A worker opened by a test is the stand-in, and none is left open after the test."""
-    from einherjar_cli.keeper import link, records, turns
-    from einherjar_cli.state.paths import config_dir
+@pytest.fixture
+def own_folder(tmp_path: Path) -> Path:
+    """The config folder of this test. What ends workers takes it from here, never from the
+    environment, which a test can change and which is put back only after the clean-up."""
+    return tmp_path / "config"
 
+
+@pytest.fixture(autouse=True)
+def no_real_claude(isolated_config: None, own_folder: Path, monkeypatch: pytest.MonkeyPatch):
+    """A worker opened by a test is the stand-in, and none is left open after the test."""
+    from einherjar_cli.keeper import turns
+
+    apart.check()
     fake = [sys.executable, str(Path(__file__).with_name("fake_claude.py"))]
     # Nor does a keeper put an icon on the desktop.
-    config_dir().mkdir(parents=True, exist_ok=True)
-    (config_dir() / "no-tray").touch()
+    own_folder.mkdir(parents=True, exist_ok=True)
+    (own_folder / "no-tray").touch()
     monkeypatch.setattr(turns, "resolve_worker_command", lambda argv: [*fake, *argv[1:]])
     yield
-    for worker in records.open_workers():
-        if worker.pid != os.getpid():
-            with suppress(link.NotReachable):
-                link.call(worker.keeper, worker.key, {"do": "kill"})
+    apart.end_workers(own_folder)
 
 
 @pytest.fixture(autouse=True)
-def isolated_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def isolated_config(own_folder: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every test gets its own machine id, token store and pending buffer.
 
     The platform markers and ``XDG_CONFIG_HOME`` are cleared as well: a suite that reads the
     developer's environment (this one runs inside OpenCode, CI does not) can pass locally and fail
     in CI for a reason that has nothing to do with the code.
     """
-    monkeypatch.setenv("EINHERJAR_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("EINHERJAR_CONFIG_DIR", str(own_folder))
     for variable in ("EINHERJAR_PLATFORM", "AI_AGENT", "OPENCODE", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(variable, raising=False)
 

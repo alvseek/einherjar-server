@@ -9,18 +9,18 @@ import os
 import subprocess
 import time
 import uuid
-from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
+import apart
 import pytest
 import pytest_asyncio
 from test_cli import SETTINGS, FakeRegistry
 
 from einherjar_cli import cli
 from einherjar_cli.cli import answer, ask, build_parser, shared_worker, spawn, wrap_up
-from einherjar_cli.keeper import commands, link, records, refs
+from einherjar_cli.keeper import commands, records, refs
 from einherjar_cli.state.pending import PendingBuffer
 
 EPISODE = "mcp__munnin__prepend_episode_entry"
@@ -79,14 +79,12 @@ class Shell:
 
 
 @pytest_asyncio.fixture
-async def shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+async def shell(tmp_path: Path, own_folder: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("EINHERJAR_PLATFORM", "claude")
     monkeypatch.chdir(tmp_path)
     yield Shell(tmp_path)
     # A test that fails in the middle of a job would wait for that job.
-    for worker in records.open_workers():
-        with suppress(link.NotReachable):
-            link.call(worker.keeper, worker.key, {"do": "kill"})
+    apart.end_workers(own_folder)
 
 
 async def working(ref: str) -> None:
