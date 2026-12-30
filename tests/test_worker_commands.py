@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import time
+import uuid
 from contextlib import suppress
 from dataclasses import asdict
 from pathlib import Path
@@ -19,7 +20,7 @@ from test_cli import SETTINGS, FakeRegistry
 
 from einherjar_cli import cli
 from einherjar_cli.cli import answer, ask, build_parser, shared_worker, spawn, wrap_up
-from einherjar_cli.keeper import commands, link, records
+from einherjar_cli.keeper import commands, link, records, refs
 from einherjar_cli.state.pending import PendingBuffer
 
 EPISODE = "mcp__munnin__prepend_episode_entry"
@@ -56,6 +57,11 @@ class Shell:
     async def do(self, *line: str) -> Shell:
         """A command as typed."""
         args = build_parser().parse_args(line)
+        try:
+            cli.complete_refs(args)
+        except refs.RefError as exc:
+            self.code, self.out, self.err = 1, "", str(exc)
+            return self
         if args.command in commands.ANSWERS:
             return await self._run(answer, args.ref, args)
         out, err = io.StringIO(), io.StringIO()
@@ -104,6 +110,7 @@ async def test_an_agent_awakens_and_is_an_ask_worker(shell: Shell) -> None:
     await shell.ask("Backend Django", "fix it")
     worker = records.find_open(shell.ref)
     assert (worker.kind, worker.unsaved) == ("ask", True)
+    assert (worker.agent, worker.platform) == ("backend-django", "claude")
     assert "AWAKEN AS THE BACKEND-DJANGO AGENT" in shell.reply
 
 
@@ -357,7 +364,8 @@ async def test_a_conversation_as_a_page(shell: Shell, tmp_path: Path, monkeypatc
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     opened = []
     monkeypatch.setattr(commands.webbrowser, "open", opened.append)
-    assert (await shell.do("read", "abc")).code == 1
+    ref = str(uuid.uuid4())
+    assert (await shell.do("read", ref)).code == 1
     (tmp_path / "projects" / "x").mkdir(parents=True)
     tool = {"type": "tool_use", "name": "Read", "input": {"file_path": "a.txt"}}
     rows = [
@@ -366,8 +374,8 @@ async def test_a_conversation_as_a_page(shell: Shell, tmp_path: Path, monkeypatc
         {"type": "user", "isMeta": True, "message": {"content": "hidden"}},
     ]
     text = "\n".join(map(json.dumps, rows)) + '\n{"type": "assi'
-    (tmp_path / "projects" / "x" / "abc.jsonl").write_text(text, encoding="utf-8")
-    await shell.do("read", "abc")
+    (tmp_path / "projects" / "x" / f"{ref}.jsonl").write_text(text, encoding="utf-8")
+    await shell.do("read", ref)
     page = Path(shell.out.strip()).read_text(encoding="utf-8")
     assert "Is 1 &lt; 2? →" in page and "Yes." in page and "a.txt" in page
     assert "hidden" not in page

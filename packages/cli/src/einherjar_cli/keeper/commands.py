@@ -209,6 +209,8 @@ def _list(as_json: bool, out: TextIO) -> int:
     rows = [
         {
             "session_ref": worker.session_ref,
+            "agent": worker.agent,
+            "platform": worker.platform,
             "state": getattr(worker, "state", "closed"),
             "kind": worker.kind,
             "task": worker.task,
@@ -230,8 +232,8 @@ def _list(as_json: bool, out: TextIO) -> int:
     for worker, row in zip(workers, rows, strict=True):
         saved = {True: "saved", False: "NOT SAVED", None: "-"}[row["saved"]]
         print(
-            f"{row['session_ref']}  {row['state']:<8}  {row['kind']:<6}  {saved:<9}  "
-            f"{row['idle_minutes']:>5} min  {row['task'] or '(no title)'}  {row['folder']}",
+            f"{row['session_ref']}  {row['state']:<8}  {row['platform']:<8}  {row['kind']:<6}  "
+            f"{saved:<9}  {row['idle_minutes']:>5} min  {records.title(worker)}  {row['folder']}",
             file=out,
         )
         if row["silent_minutes"] is not None and (silence := _describe_silence(worker, now)):

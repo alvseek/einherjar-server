@@ -46,6 +46,8 @@ class TurnRequest:
     folder: str | None = None
     kind: str = "spawn"
     task: str = ""
+    #: The fleet agent that a new session becomes. A resumed one is what it was.
+    agent: str | None = None
     #: Take the place of what the worker is doing, instead of being refused.
     interrupt: bool = False
     #: ``turn``, or ``save`` for a wrap-up, which brings its own prompt.

@@ -20,13 +20,13 @@ from typing import Callable, TextIO
 
 from einherjar_cli.auth.login import login as run_login
 from einherjar_cli.auth.tokens import TokenStore
-from einherjar_cli.keeper import commands, records
+from einherjar_cli.keeper import commands, records, refs
 from einherjar_cli.keeper.turns import SharedBusy, WorkerTurn, ready_shared
 from einherjar_cli.parent_warming import warm_parent_during_wait
 from einherjar_cli.registry.client import RegistryClient, RegistryError
 from einherjar_cli.settings import ClientSettings
 from einherjar_cli.state.machine import machine_id, machine_label
-from einherjar_cli.state.paths import config_dir
+from einherjar_cli.state.paths import turn_dir
 from einherjar_cli.state.pending import PendingBuffer
 from einherjar_cli.transport.adapters import (
     Mode,
@@ -361,6 +361,7 @@ async def _ask(
         folder=folder,
         kind=kind or _kind_of(known, domain),
         task=theme,
+        agent=domain,
         interrupt=interrupt,
     )
     return await _run(
@@ -520,10 +521,6 @@ async def sessions(
             file=out,
         )
     return 0
-
-
-def turn_dir() -> Path:
-    return config_dir() / "turns"
 
 
 SEPARATOR = "-" * 60
@@ -732,7 +729,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("login", help="sign in once for this machine")
 
     ask_p = sub.add_parser("ask", help="consult a teammate and wait")
-    ask_p.add_argument("target", help="an agent name, a UUID, or a ses_ ref")
+    ask_p.add_argument("target", help="an agent name, a session ref, or the beginning of one")
     ask_p.add_argument("--prompt", required=True)
     ask_p.add_argument("--theme", default="")
     ask_p.add_argument("--model", default=None)
@@ -796,7 +793,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def complete_refs(args: argparse.Namespace) -> None:
+    """Replace the beginning of a session ref by the whole one.
+
+    Every command that takes a session takes it as ``ref``, or as ``target`` when it can be an
+    agent's name too. So this one place serves them all.
+    """
+    if getattr(args, "ref", None) is not None:
+        args.ref = refs.complete(args.ref)
+    if getattr(args, "target", None) is not None:
+        args.target = refs.complete(args.target, may_be_agent=True)
+
+
 async def _main(args: argparse.Namespace) -> int:
+    try:
+        complete_refs(args)
+    except refs.RefError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+
     if args.command == "context":
         ref = args.ref if args.ref is not None else calling_opencode_session()
         if ref is None:

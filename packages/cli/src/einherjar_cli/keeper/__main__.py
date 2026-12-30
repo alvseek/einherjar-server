@@ -48,6 +48,8 @@ def main(keeper_id: str, folder: str) -> None:
                 folder=start.folder,
                 kind=start.kind,
                 task=start.task,
+                agent=start.agent,
+                platform=start.platform,
             )
             try:
                 with launching():

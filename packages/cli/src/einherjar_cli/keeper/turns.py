@@ -45,6 +45,8 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         session_ref=request.session_ref,
         kind=request.kind,
         task=request.task,
+        agent=request.agent or (known.agent if known else None),
+        platform=request.platform,
         model=request.model,
         effort=request.effort,
         unsaved=known.unsaved if known else False,

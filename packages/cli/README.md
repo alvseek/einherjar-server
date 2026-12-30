@@ -62,6 +62,13 @@ which resumes that conversation without an awakening. `spawn` takes no target an
 OpenCode references start with `ses_`; Claude Code references are UUIDs. Both forms accept
 `--model` and `--theme`, and on Claude Code `--effort` and `--worker`.
 
+Wherever a command takes a session reference, its beginning is enough: `einherjar wait aa75`. It
+needs at least four characters, after `ses_` for OpenCode, and has to fit only one of the sessions
+recorded on this machine, open or closed. When it fits several, the command does nothing and lists
+them with agent and task. A session that is not recorded here needs its whole reference. Letters
+from a to f alone, such as `facade`, could also be an agent's name: when they fit a session, `ask`
+does nothing and wants more of the reference.
+
 A session reference can be continued later with `einherjar ask <ref> --prompt "..."`, on the
 machine and platform that own that session history.
 
@@ -90,6 +97,10 @@ serves one worker: when it dies, its Claude ends with it, the others go on, and 
 opens the worker again where it stopped. (On Linux and macOS a Claude that is busy at that moment
 finishes its turn first.)
 
+- **Names.** `workers` shows the platform of each worker, and its agent and task, such as
+  `software-architect: login fix`. A worker without an agent is shown by its task alone. So is an
+  agent that client 0.8.0 or older opened, because that one did not write the name down. With
+  `--json` they are `agent`, which can be `null`, `platform` and `task`.
 - **Silent.** `workers` adds a line to a working worker of which nothing was seen for five minutes,
   such as `working, silent for 54 min, unfinished: Read first.png`. Seen means its words and the
   start or end of a tool call. It only informs: a long build looks the same as a worker that hangs.

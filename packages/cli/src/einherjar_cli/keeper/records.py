@@ -56,6 +56,11 @@ class OpenWorker:
     last_sign: float = 0.0
     #: The tool calls that have begun and not ended, in short.
     unfinished: tuple[str, ...] = ()
+    #: The fleet agent it is, such as ``software-architect``. ``None``: it is none, or an older
+    #: client opened it and did not write it down.
+    agent: str | None = None
+    #: Only Claude Code workers stay open, so a file without it says the same.
+    platform: str = "claude"
 
     def silent_minutes(self, now: float) -> int | None:
         """For how long nothing was seen of it. ``None``: it does not work, or it is not known."""
@@ -85,14 +90,25 @@ class KnownWorker:
     unwrapped: bool = False
     #: What was not committed or pushed in its folder when it closed, whoever made it.
     left: str = ""
+    agent: str | None = None
+    platform: str = "claude"
 
 
 def open_dir() -> Path:
     return config_dir() / "open"
 
 
+def known_dir() -> Path:
+    return config_dir() / "known"
+
+
 def _known(ref: str) -> Path:
-    return config_dir() / "known" / f"{ref.lower()}.json"
+    return known_dir() / f"{ref.lower()}.json"
+
+
+def title(worker: OpenWorker | KnownWorker) -> str:
+    """A worker for a person: its agent and its task, or the one of them that it has."""
+    return ": ".join(filter(None, (worker.agent, worker.task))) or "(no title)"
 
 
 def replace(path: Path, body: dict) -> None:
@@ -185,6 +201,6 @@ def read_known(ref: str) -> KnownWorker | None:
 
 
 def known_workers() -> list[KnownWorker]:
-    paths = (config_dir() / "known").glob("*.json")
+    paths = known_dir().glob("*.json")
     found = [worker for path in paths if (worker := _load(path, KnownWorker)) is not None]
     return sorted(found, key=lambda worker: worker.last_work, reverse=True)

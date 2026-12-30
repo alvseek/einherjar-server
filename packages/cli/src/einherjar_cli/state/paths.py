@@ -42,3 +42,8 @@ def pending_file() -> Path:
 def token_file() -> Path:
     """Only used when the OS keychain is unavailable; the normal store is the keychain."""
     return config_dir() / "credentials.json"
+
+
+def turn_dir() -> Path:
+    """What each session has answered, one log for each."""
+    return config_dir() / "turns"

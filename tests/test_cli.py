@@ -141,9 +141,9 @@ async def test_context_command_reads_explicit_ref_or_self_without_registry(
         return ContextUsage(540_000, 1_000_000)
 
     monkeypatch.setattr("einherjar_cli.cli.read_context_usage", read)
-    args = ["context", "ses_worker"] if explicit else ["context"]
+    args = ["context", "ses_0123456789abcdef0123456789abcdef"] if explicit else ["context"]
     assert await _main(build_parser().parse_args(args)) == 0
-    assert refs == ["ses_worker" if explicit else "ses_self"]
+    assert refs == ["ses_0123456789abcdef0123456789abcdef" if explicit else "ses_self"]
     assert capsys.readouterr().out == "context:    540,000 / 1,000,000 tokens (54.0%)\n"
 
 
@@ -154,7 +154,10 @@ async def test_context_command_refuses_to_guess_the_calling_session(monkeypatch,
 
 
 async def test_context_command_reports_an_unavailable_reading(capsys):
-    assert await _main(build_parser().parse_args(["context", "ses_worker"])) == 0
+    assert (
+        await _main(build_parser().parse_args(["context", "ses_0123456789abcdef0123456789abcdef"]))
+        == 0
+    )
     assert capsys.readouterr().out == "context:    unknown\n"
 
 

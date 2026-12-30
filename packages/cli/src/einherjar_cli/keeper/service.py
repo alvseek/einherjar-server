@@ -73,6 +73,8 @@ class Start:
     opened: float = 0.0
     #: It runs from a definition, whose limits allow no wrap-up of a project.
     is_limited: bool = False
+    agent: str | None = None
+    platform: str = "claude"
 
 
 @dataclass(frozen=True)
@@ -550,6 +552,8 @@ class Keeper:
                     folder=worker.folder,
                     kind=worker.kind,
                     task=worker.task,
+                    agent=worker.agent,
+                    platform=worker.platform,
                     unsaved=worker.unsaved,
                     model=start.model,
                     effort=start.effort,
