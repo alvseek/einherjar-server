@@ -92,6 +92,7 @@ class _Joined:
     #: What the keeper still has to answer.
     words: set[str] = field(default_factory=set)
     stops: set[str] = field(default_factory=set)
+    notes: set[str] = field(default_factory=set)
     #: The question it asks now, whole, and what voice got of it.
     asked: dict | None = None
     is_whole: bool = True
@@ -127,7 +128,10 @@ class Connector:
                 continue
             if message.get("kind") == "hello" and not self._has_begun:
                 self._has_begun = True
-                can = {"can": ["stop", "questions", "talk", "page"], "replaces": ["workers"]}
+                can = {
+                    "can": ["stop", "questions", "talk", "note", "page"],
+                    "replaces": ["workers"],
+                }
                 self._say({"kind": "ready", "protocol": _PROTOCOL, **can})
                 self._start(self._watch)
                 self._start(self._serve)
@@ -346,12 +350,19 @@ class Connector:
                 self._say({"kind": "stopped", "id": number, "ok": False, "why": why})
 
     def _on_leave(self, message: dict) -> None:
-        joined = self._joined_as(message)
+        joined, number = self._joined_as(message), message["note"] is True and message["id"]
         if joined is None:
+            if number:
+                self._no_note(message["agent"], number)
             return
         with self._changing:
             self._with = None
-        joined.line.send({"kind": "leave"})
+            if number:
+                joined.notes.add(number)
+        joined.line.send({"kind": "leave", "note": bool(number), "id": number or ""})
+
+    def _no_note(self, ref: str, number: str) -> None:
+        self._say({"kind": "note", "agent": ref, "id": number, "text": None, "changed": None})
 
     def _on_page(self, message: dict) -> None:
         # Beside the talk: a long session takes a moment.
@@ -397,7 +408,9 @@ class Connector:
         else:
             if kind in ("arrived", "returned", "busy"):
                 joined.words.discard(message["id"])
-            if len(message.get("text", "")) > _MOST:
+            elif kind == "note":
+                joined.notes.discard(message["id"])
+            if len(message.get("text") or "") > _MOST:
                 cut = "\n\n… It is longer. Read the page of this conversation."
                 message = {**message, "text": message["text"][:_MOST] + cut}
             self._say({**message, "agent": joined.id})
@@ -416,8 +429,11 @@ class Connector:
             self._say({"kind": "returned", "agent": joined.id, "id": number, "why": text})
         for number in sorted(joined.stops):
             self._say({"kind": "stopped", "id": number, "ok": True})
+        for number in sorted(joined.notes):
+            self._no_note(joined.id, number)
         joined.words.clear()
         joined.stops.clear()
+        joined.notes.clear()
         if self._with is joined:
             self._with = None
             self._say({"kind": "left", "agent": joined.id, "why": _one_line(why, _SHORT)})

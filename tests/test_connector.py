@@ -114,7 +114,7 @@ def hello(connector: Running) -> dict:
     assert ready == {
         "kind": "ready",
         "protocol": 1,
-        "can": ["stop", "questions", "talk", "page"],
+        "can": ["stop", "questions", "talk", "note", "page"],
         "replaces": ["workers"],
     }
     return connector.next()

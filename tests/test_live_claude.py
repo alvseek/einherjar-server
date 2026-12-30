@@ -411,3 +411,36 @@ def test_the_user_talks_to_it(tmp_path) -> None:
         print(json.dumps(line.said, indent=1))
         line.heard.put(None)
         keeper.handle({"do": "kill"})
+
+
+def test_it_writes_a_note_about_the_talk(tmp_path) -> None:
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker(
+        "k", pid, records.process_birth(pid), "", ref, str(tmp_path), "spawn"
+    )
+    limits = limit_options(tmp_path, may_save=False, temp=tmp_path / "temp")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *limits, "--session-id", ref]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    keeper, line = Keeper(worker, Start(argv, str(tmp_path), ENV, ref, "spawn")), Held()
+    try:
+        task = "We plan a game. Use the harbour map, and four players. Reply with just OK."
+        assert keeper.handle({"do": "turn", "prompt": task})[0]["event"] == "reply"
+        threading.Thread(target=keeper.talk, args=(line,), daemon=True).start()
+        text = "Take the castle map instead. How many players do we have? One sentence."
+        line.heard.put({"kind": "say", "id": "1", "text": text, "spoken": True, "when": "ask"})
+        line.heard.put({"kind": "leave", "note": True, "id": "2"})
+        deadline = time.monotonic() + 60
+        while not (notes := [said for said in line.said if said["kind"] == "note"]):
+            assert time.monotonic() < deadline, line.said
+            time.sleep(0.05)
+        (note,) = notes
+        print(json.dumps(note))
+        # It may name more: the user also wanted another form of answer.
+        assert "castle" in note["text"].lower()
+        assert any("castle" in each.lower() for each in note["changed"])
+        after = keeper.handle({"do": "turn", "prompt": "Who speaks to you now? A few words."})[0]
+        print(after["text"])
+        assert "agent" in after["text"].lower()
+    finally:
+        line.heard.put(None)
+        keeper.handle({"do": "kill"})

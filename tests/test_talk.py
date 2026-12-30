@@ -21,9 +21,10 @@ from test_refs import opened
 from test_worker_commands import Shell, shell, working  # noqa: F401
 
 from einherjar_cli.keeper import link, records
+from einherjar_cli.keeper import talk as talk_module
 from einherjar_cli.keeper.connector import _MOST
 from einherjar_cli.keeper.service import CLOSE_AFTER
-from einherjar_cli.keeper.talk import CALLER_SPEAKS, USER_SPEAKS
+from einherjar_cli.keeper.talk import CALLER_SPEAKS, USER_SPEAKS, read_note
 
 MAP = "Use the other map."
 DONE = "**Done**. I use the other map."
@@ -471,6 +472,135 @@ async def test_nobody_allows_what_was_too_long_to_be_seen(agent, shell) -> None:
     assert (await off(agent.until, "refused"))["code"] == "failed"
     agent.tell("answer", question=asked["id"], allow=False)
     assert (await off(agent.until, "question"))["question"] is None
+
+
+# --- the note ----------------------------------------------------------------------------------
+
+NOTED = {"text": "He wants the other map.", "changed": ["Map: the other one instead of the first"]}
+
+
+async def teach(shell: Shell, agent: Talking, **scripts) -> None:
+    await shell.ask(agent.ref, f"learn {json.dumps(scripts)}", theme="build the arena")
+
+
+async def test_the_talk_with_a_note_word_for_word(agent, shell) -> None:
+    await teach(shell, agent, note=[["end", f"```json\n{json.dumps(NOTED)}\n```"]])
+    lines = CONTRACT["conversation_with_note"]
+    # This agent has spoken before, and its turn has an end.
+    reply = '> {"kind": "reply", "agent": "aa75", "text": "Done.", "earlier": true}'
+    began = [
+        '> {"kind": "work", "agent": "aa75", "now": "began", "seconds": 0}',
+        '> {"kind": "work", "agent": "aa75", "now": "his"}',
+        '> {"kind": "reply", "agent": "aa75", "text": "Done."}',
+        '> {"kind": "work", "agent": "aa75", "now": "answer"}',
+    ]
+    await teach(shell, agent, **{MAP: SCRIPTS["quick"]})
+    await shell.ask(agent.ref, "quick")
+    await play([*lines[:2], reply, *lines[2:4], *began, *lines[4:]], agent)
+    # Nobody else hears of it, and nothing of it counts as said.
+    assert [message["kind"] for message in await off(agent.rest)] in ([], ["here"], ["here"] * 2)
+    assert (await shell.do("wait", agent.ref)).out.splitlines()[1] == "status:     idle"
+    agent.join()
+    assert (await off(agent.until, "reply", earlier=True))["text"] == "Done."
+
+
+async def test_the_note_waits_for_the_end_of_the_turn_and_the_agent_for_the_note(
+    agent, tmp_path, shell
+) -> None:
+    await teach(shell, agent, note=[["say", "x"], ["end", json.dumps(NOTED)]])
+    _, task = begin(tmp_path, agent.ref, "push")
+    await asyncio.wait_for(task, 20)
+    agent.join()
+    await off(agent.until, "question")
+    agent.tell("leave", note=True, id="n1")
+    await asyncio.sleep(0.5)
+    asked = records.find_open(agent.ref).question["id"]
+    await shell.do("allow", agent.ref, asked)
+    assert shell.reply == "Pushed."
+    # The note is written now. This is not refused, and comes after it.
+    said = await heard(shell, agent.ref)
+    assert (said[-2:], shell.code) == (["note", "heard"], 0)
+    note = await off(agent.until, "note")
+    assert (note["id"], note["text"], note["changed"]) == ("n1", NOTED["text"], NOTED["changed"])
+
+
+@pytest.mark.parametrize("end", ["stop", "die", "ask", "error"])
+async def test_a_note_that_does_not_come_is_said_once(agent, shell, end) -> None:
+    steps = {
+        "stop": [["hang"]],
+        "die": [["die"]],
+        "ask": [["ask", "ls"], ["end", ""]],
+        "error": [["end", "it failed", "error_max_turns"]],
+    }
+    await teach(shell, agent, note=steps[end])
+    agent.join()
+    agent.say("quick")
+    await off(agent.until, "work", now="answer")
+    agent.tell("leave", note=True, id="n1")
+    if end == "stop":
+        await asyncio.sleep(0.5)
+        await shell.do("stop", agent.ref)
+    came = []
+    while not came or came[-1]["kind"] != "note":
+        came.append(await off(agent.connector.next))
+    assert (came[-1]["id"], came[-1]["text"], came[-1]["changed"]) == ("n1", None, None)
+    # Before the agent is gone from the list, and without a question.
+    assert all(message["agents"] for message in came if message["kind"] == "here")
+    later = await off(agent.rest)
+    assert not [message for message in [*came[:-1], *later] if message["kind"] != "here"]
+
+
+async def test_who_comes_back_sees_the_work_and_no_reply(agent, shell) -> None:
+    await teach(shell, agent, note=[["say", "NOTE"], ["ask", "ls"], ["hang"]])
+    agent.join()
+    agent.say("quick")
+    await off(agent.until, "work", now="answer")
+    agent.tell("leave", note=True, id="n1")
+    await asyncio.sleep(0.5)
+    agent.tell("join")
+    came = [await off(agent.next) for _ in range(3)]
+    assert [message["kind"] for message in came] == ["joined", "reply", "work"]
+    assert (came[1]["text"], came[2]["now"]) == ("Done.", "began")
+    agent.say("quick", "interrupt")
+    assert (await off(agent.until, "note", id="n1"))["text"] is None
+    await off(agent.until, "reply", text="Done.")
+    agent.tell("leave", note=True, id="n2")
+    await asyncio.sleep(0.5)
+    agent.connector.tell({"kind": "stop", "id": "7", "scope": "everything"})
+    assert (await off(agent.until, "note"))["id"] == "n2"
+
+
+def test_a_note_that_takes_too_long_is_given_up(keep, monkeypatch) -> None:
+    monkeypatch.setattr(talk_module, "NOTE_SECONDS", 0.3)
+    keeper, line = keep(), Held()
+    turn(keeper, f"learn {json.dumps({'note': [['hang']]})}")
+    unsaved = keeper.worker.unsaved
+    line.heard.put({"kind": "leave", "note": True, "id": "n1"})
+    line.heard.put(None)
+    # The connection stays until the note has had its answer.
+    keeper.talk(line)
+    until(lambda: keeper.worker.state == "waiting" and line.said[-1] == {"kind": "end"})
+    kinds = [message["kind"] for message in line.said]
+    assert kinds.count("note") == 1 and kinds[-2:] == ["note", "end"]
+    assert keeper.worker.unsaved == unsaved
+    assert turn(keeper, "hello")["text"] == "HELLO"
+
+
+@pytest.mark.parametrize(
+    ("reply", "note"),
+    [
+        (json.dumps(NOTED), (NOTED["text"], NOTED["changed"])),
+        ('Here: {"text": "a\nb", "changed": []} Bye', ("a\nb", [])),
+        ('{"text": "He asked."}', ("He asked.", None)),
+        ('{"text": "", "changed": ["Map: x"]}', ("Map: x", ["Map: x"])),
+        ('{"text": "a", "changed": "none"}', ("a", None)),
+        ("He wants the other map.", ("He wants the other map.", None)),
+        ("", (None, None)),
+        ("[1]", ("[1]", None)),
+    ],
+)
+def test_what_a_note_says(reply: str, note: tuple) -> None:
+    assert read_note(reply) == note
 
 
 # --- keepers that cannot, or do not ------------------------------------------------------------

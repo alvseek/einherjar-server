@@ -178,6 +178,8 @@ The user can also talk to a worker there. A turn belongs to whoever began it:
 - The user is there as long as the connection holds. When voice ends or crashes, the worker belongs
   to the agent again, and an open question goes to whoever began the turn. Nobody closes a worker
   while the user is with it, not even the hour.
+- When the user leaves and wants it, the worker writes a short note for the agent, in a turn of its
+  own that uses no tools. A command that comes meanwhile waits for it, two minutes at most.
 - A question that is too long for one message, over 150,000 characters, can only be denied there.
 - A worker that client 0.8.0 or older opened cannot be joined. Close it and open it again.
 

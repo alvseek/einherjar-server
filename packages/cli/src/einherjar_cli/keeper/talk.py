@@ -10,6 +10,7 @@ user is there it can neither send nor answer anything.
 
 from __future__ import annotations
 
+import json
 import threading
 import uuid
 from contextlib import suppress
@@ -18,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from einherjar_cli.keeper.claude import ClaudeClosed, Reply
 from einherjar_cli.keeper.link import Line
 
-CALLER, USER = "caller", "user"
+CALLER, USER, NOTE = "caller", "user", "note"
 USER_SPEAKS = "[The user speaks to you directly now, not the agent who started you.]"
 CALLER_SPEAKS = "[The agent who started you speaks to you again, not the user.]"
 SPOKEN = "[spoken] "
@@ -29,6 +30,18 @@ USER_IS_THERE = (
 USER_INTERRUPTED = (
     "the user interrupted this and talks to the agent now. What it was doing is not finished"
 )
+#: Asked for apart from each other, so that the second is never forgotten.
+NOTE_PROMPT = """[The user has left the conversation with you.]
+Write a note for the agent who started you, who did not hear what you two said. Use no tools, and \
+do nothing else. Reply with one JSON object and nothing around it:
+{"text": "...", "changed": ["..."]}
+text: what was decided, what changed and what is open, in a few sentences.
+changed: every instruction of the agent who started you that the user changed, one entry each, \
+with what holds now, such as "Map: the other one instead of the first". An empty list only when \
+the user changed none of them."""
+NO_TOOLS = "Writing the note needs no permission. Write it without any tool."
+#: From when the agent is free. Whoever waits for the note gives it 120.
+NOTE_SECONDS = 110
 #: The same sign again says only that it goes on.
 _AGAIN_AFTER = 1.0
 
@@ -60,6 +73,19 @@ class Talk:
         self.line.send({"kind": kind, **more})
 
 
+def read_note(reply: str) -> tuple[str | None, list[str] | None]:
+    """The note and the changed instructions. What the agent did not say is ``None``."""
+    try:
+        body = json.loads(reply[reply.find("{") : reply.rfind("}") + 1], strict=False)
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or not isinstance(body.get("text"), str):
+        return reply.strip() or None, None
+    listed = body.get("changed")
+    changed = [str(each) for each in listed] if isinstance(listed, list) else None
+    return body["text"].strip() or "\n".join(changed or ()) or None, changed
+
+
 class WithUser:
     """The part of a keeper that the user reaches. Everything here happens under its lock."""
 
@@ -78,6 +104,10 @@ class WithUser:
         #: Words that Claude has not taken yet: their key, whose they are, and their ids.
         self._sent: tuple[str, Talk, list[str]] | None = None
         self._user_interrupts = False
+        #: Notes that are owed: who gets them, and their ids. Then those that are written now.
+        self._owed: list[tuple[Talk, str]] = []
+        self._written_now: list[tuple[Talk, str]] = []
+        self._owner_before = CALLER
 
     # --- coming and going -------------------------------------------------------------------
 
@@ -95,6 +125,7 @@ class WithUser:
             finally:
                 with self._changed:
                     self._part(talk)
+                    self._owed = [each for each in self._owed if each[0] is not talk]
         else:
             line.send(Line.END)
             line.receive(5)
@@ -127,8 +158,11 @@ class WithUser:
             return {"code": "failed", "why": "This agent is saving its work. Try again soon."}
         return None
 
-    def _part(self, talk: Talk) -> None:
-        """They are no longer with it, whether they said so or the connection broke."""
+    def _part(self, talk: Talk, note: str | None = None) -> None:
+        """They are no longer with it, whether they said so or the connection broke.
+
+        ``note`` is the id of the note that they want.
+        """
         if self._talk is not talk:
             return
         self._talk, talk.has_left = None, True
@@ -138,20 +172,28 @@ class WithUser:
             if self._owner == USER:
                 self._set(with_user=True)
             self._add(self._asked_answer(self._shown), self._owner)
+        if note is not None:
+            self._owed.append((talk, note))
+            self._write_note()
         self._let_go(talk)
 
     def _let_go(self, talk: Talk) -> None:
-        """The connection ends once it is known what became of the last words."""
-        if talk.has_left and not (self._sent and self._sent[1] is talk):
+        """The connection ends once the last words and the note have had their answer."""
+        is_owed = any(each[0] is talk for each in self._owed + self._written_now)
+        if talk.has_left and not is_owed and not (self._sent and self._sent[1] is talk):
             talk.line.send(Line.END)
 
     def _end_talk(self, why: str) -> None:
         """This worker ends. What the program still waits for, it gives back itself."""
         sent, self._sent = self._sent, None
         talk, self._talk = self._talk, None
+        owed, self._owed, self._written_now = self._owed + self._written_now, [], []
+        for each, number in owed:
+            each.tell("note", id=number, text=None, changed=None)
         if talk is not None:
             talk.tell("left", why=why)
-        for each in {id(each): each for each in (talk, sent and sent[1]) if each}.values():
+        talks = (talk, sent and sent[1], *(each for each, _ in owed))
+        for each in {id(each): each for each in talks if each}.values():
             each.line.send(Line.END)
 
     def _give_back(self, talk: Talk, why: str) -> None:
@@ -174,7 +216,7 @@ class WithUser:
         elif kind == "stop":
             self._stop_turn(lambda: talk.tell("stopped", id=message["id"], ok=True))
         elif kind == "leave":
-            self._part(talk)
+            self._part(talk, message["id"] if message.get("note") is True else None)
 
     def _say(self, talk: Talk, words: Words, when: str) -> None:
         if self._is_busy and when == "ask":
@@ -238,6 +280,47 @@ class WithUser:
                 done()
 
         threading.Thread(target=stop, daemon=True).start()
+
+    # --- the note -----------------------------------------------------------------------------
+
+    def _write_note(self) -> None:
+        """Ask for the notes that are owed, in a turn of its own, when the worker is free."""
+        if not self._owed or self._is_busy or self._end is not None:
+            return
+        self._written_now, self._owed = self._owed, []
+        self._owner_before = self._owner
+        self._begin(owner=NOTE)
+        late = threading.Timer(NOTE_SECONDS, self._note_is_late, (self._turn,))
+        late.daemon = True
+        late.start()
+        with suppress(ClaudeClosed):  # Its end is told by itself.
+            self._claude.send(NOTE_PROMPT)
+
+    def _note_is_late(self, turn: int) -> None:
+        with self._changed, suppress(ClaudeClosed):
+            if self._turn == turn and self._is_busy and self._end is None:
+                self._hand_over(None, None)
+                self._interrupt()
+
+    def _hand_over(self, text: str | None, changed: list[str] | None) -> None:
+        written, self._written_now = self._written_now, []
+        for talk, number in written:
+            talk.tell("note", id=number, text=text, changed=changed)
+            self._let_go(talk)
+
+    @property
+    def _asker(self) -> str:
+        """Whose the questions are. One that comes while a note is written is from before it."""
+        return self._owner_before if self._owner == NOTE else self._owner
+
+    def _end_note(self, reply: Reply) -> None:
+        is_none = reply.is_error or reply.is_refusal
+        self._hand_over(*((None, None) if is_none else read_note(reply.text or "")))
+        self._owner = self._owner_before
+
+    def _wait_for_note(self) -> None:
+        """It is short, and nobody has to know of it. So whoever comes meanwhile waits."""
+        self._changed.wait_for(lambda: self._owner != NOTE or not self._is_busy, NOTE_SECONDS + 10)
 
     # --- what they hear -----------------------------------------------------------------------
 
@@ -312,6 +395,8 @@ class WithUser:
     def said(self, text: str) -> None:
         with self._changed:
             self._settle()
+            if self._owner == NOTE:
+                return  # It is no reply, also when they have come back meanwhile.
             self._last_said = text
             if self._talk is not None:
                 self._talk.tell("reply", text=text)

@@ -27,7 +27,14 @@ from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, Question, Repl
 from einherjar_cli.keeper.reading import last_said
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
-from einherjar_cli.keeper.talk import CALLER, USER, USER_INTERRUPTED, WithUser
+from einherjar_cli.keeper.talk import (
+    CALLER,
+    NO_TOOLS,
+    NOTE,
+    USER,
+    USER_INTERRUPTED,
+    WithUser,
+)
 
 SAVE_AFTER = 55 * 60
 CLOSE_AFTER = 60 * 60
@@ -177,6 +184,7 @@ class Keeper(WithUser):
 
     def _on_turn(self, request: dict) -> dict:
         with self._changed:
+            self._wait_for_note()
             if self._end is not None:
                 return self._ended_answer()
             if refusal := self._refuse_caller():
@@ -195,6 +203,7 @@ class Keeper(WithUser):
     def _on_new_session(self, request: dict) -> dict:
         """Put the conversation away and start an empty one in the same Claude."""
         with self._changed:
+            self._wait_for_note()
             if self._end is not None:
                 return self._ended_answer()
             if self._talk is not None or self._is_busy:
@@ -257,7 +266,7 @@ class Keeper(WithUser):
             outcome = self._await(_nothing)
             if outcome["event"] == "question":
                 return outcome
-            return {"event": "idle", "text": "the turn that the user began has ended"}
+            return {"event": "idle", "text": "what the user began has ended"}
 
     def _on_question(self, request: dict) -> dict:
         """The question that is shown, for whoever only wants to see it."""
@@ -286,12 +295,14 @@ class Keeper(WithUser):
 
     def _on_save(self, request: dict) -> dict:
         with self._changed:
+            self._wait_for_note()
             if self._talk is not None or self._is_busy:
                 return self._refuse_caller() or self._busy()
             return self._save()
 
     def _on_close(self, request: dict) -> dict:
         with self._changed:
+            self._wait_for_note()
             if self._talk is not None or self._is_busy:
                 return self._refuse_caller() or self._busy()
             report = ""
@@ -374,14 +385,14 @@ class Keeper(WithUser):
             changes.update(state="asking", question={**asked, "more": len(self._questions) - 1})
             if is_new:
                 # With nobody else to ask, what the user began is still for the user.
-                is_users = self._owner == USER and self._talk is None
+                is_users = self._asker == USER and self._talk is None
                 changes.update(with_user=is_users, last_work=self._now())
         self._shown = first
         self._set(**changes)
         if is_other and self._talk is not None:
             self._tell_question()
         elif is_new:
-            self._add(self._asked_answer(first), self._owner)
+            self._add(self._asked_answer(first), self._asker)
 
     def _refuse_answer(self, named: str | None) -> dict:
         if self._shown is None:
@@ -479,7 +490,10 @@ class Keeper(WithUser):
             if reply.session_ref:
                 changes["session_ref"] = reply.session_ref
             wrap, self._wrap = self._wrap, None
-            if wrap is None:
+            owner = self._owner
+            if owner == NOTE:
+                self._end_note(reply)
+            elif wrap is None:
                 changes["last_work"] = self._now()
                 # Only an agent has a memory that its work could be missing from.
                 is_new = self.worker.kind == "ask" and not reply.is_error
@@ -491,14 +505,20 @@ class Keeper(WithUser):
                 self._report = reply
             if reply.was_interrupted:
                 text = USER_INTERRUPTED if is_of_user else "this worker was interrupted"
-                self._add({"event": "interrupted", "text": text}, self._owner)
+                self._add({"event": "interrupted", "text": text}, owner)
             else:
                 outcome = {"event": "reply", "text": reply.text, "is_error": reply.is_error}
-                self._add(outcome, self._owner)
+                self._add(outcome, owner)
             self._show_first("waiting", **changes)
+            self._write_note()
             self._deliver()
 
     def asked(self, question: Question) -> None:
+        with self._changed:
+            if self._owner == NOTE and self._is_busy and not question.is_of_subagent:
+                with suppress(ClaudeClosed):
+                    self._claude.deny(question, NO_TOOLS)
+                return
         if question.is_routine:
             with suppress(ClaudeClosed):
                 self._claude.allow(question)

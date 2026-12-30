@@ -150,6 +150,8 @@ def play(steps):
         elif what == "hang":
             stopped.wait()
             return finish(None, "error_during_execution")
+        elif what == "die":
+            os._exit(3)
         elif what == "end":
             return finish(more[0], *more[1:])
 
@@ -157,6 +159,9 @@ def play(steps):
 def turn(text):
     global session
     heard_text = text
+    if text.startswith("[The user has left"):
+        heard.append("note")
+        return play(scripts.get("note", [["end", "They talked."]]))
     # Who speaks, and that it was spoken, are for the agent to read.
     if text.startswith("[The "):
         text = text.partition("\n")[2]
