@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from git_repositories import ENV, commit, git, make, with_submodule
 
-from einherjar_cli.keeper.repository import Repositories
+from einherjar_cli.keeper.repository import Repositories, is_held
 
 
 def look(folder: Path) -> Repositories:
@@ -41,6 +41,25 @@ def test_what_is_left_and_what_is_not_pushed(tmp_path) -> None:
     git(app, "push", "-q")
     assert look(app).unpushed(began) == ""
     assert look(app).left() == "app: 1 changed file"
+
+
+def test_git_holds_a_file_only_as_it_was_committed(tmp_path) -> None:
+    app = make(tmp_path, "app")
+    held, odd = app / "first.txt", app / "[a].txt"
+    assert is_held(held, ENV)
+    assert not is_held(held, {"PATH": str(tmp_path)})  # Without Git nobody knows.
+    held.write_text("his change", encoding="utf-8")
+    assert not is_held(held, ENV)
+    git(app, "add", "first.txt")
+    assert not is_held(held, ENV)
+    commit(app, "a.txt")
+    odd.write_text("his", encoding="utf-8")
+    assert not is_held(odd, ENV)  # The name is no pattern that finds a.txt.
+    (app / ".gitignore").write_text("local.json", encoding="utf-8")
+    (app / "local.json").write_text("{}", encoding="utf-8")
+    assert not is_held(app / "local.json", ENV)
+    (tmp_path / "plain.txt").write_text("x", encoding="utf-8")
+    assert not is_held(tmp_path / "plain.txt", ENV)
 
 
 def test_a_repository_without_a_remote_has_nothing_to_push(tmp_path) -> None:

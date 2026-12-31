@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from einherjar_cli.transport.adapters import (
     resolve_model,
     run_turn,
 )
-from einherjar_cli.transport.limits import LimitsError
+from einherjar_cli.transport.limits import ASK_FIRST, LimitsError
 
 UUID = "3f8a2b1c-9d4e-4f7a-8e2b-5c6d9a1b4e7f"
 
@@ -51,12 +52,51 @@ def test_the_limits_of_an_ordinary_worker(kind: str, may_save: bool, tmp_path: P
     limits = argv[argv.index("--permission-mode") :]
     assert limits[:2] == ["--permission-mode", "auto"]
     rules = json.loads(limits[limits.index("--settings") + 1])["permissions"]["ask"]
-    for rule in ("Bash(git push *)", "PowerShell(git push *)", "Bash(git * push *)"):
+    for rule in ("Bash(git push *)", "PowerShell(git push *)", "Bash(git -* push *)"):
         assert rule in rules
     allowed = limits[limits.index("--allowedTools") + 1].split(",")
     assert "mcp__munnin__awaken" in allowed
     assert ("mcp__munnin__create_episode" in allowed) == may_save
     assert not [tool for tool in allowed if "delete" in tool or "archive" in tool]
+
+
+def _matches(rule: str, command: str) -> bool:
+    """As Claude Code reads a rule: a star is any text, and ` *` at the end may be missing."""
+    pattern = re.escape(rule).replace(r"\*", ".*")
+    return bool(re.fullmatch(re.sub(r"\\ \.\*$", "( .*)?", pattern), command, re.S))
+
+
+@pytest.mark.parametrize(
+    "command,asks",
+    [
+        ("git reset --hard", True),
+        ("git reset --hard HEAD~1", True),
+        ("git -C ../app reset --hard", True),
+        ("git clean -f", True),
+        ("git clean -fdx", True),
+        ("git clean -d -f", True),
+        ("git checkout -- local.json", True),
+        ("git checkout HEAD -- .", True),
+        ("git checkout .", True),
+        ("git restore .", True),
+        ("git restore --staged --worktree a.txt", True),
+        ("git stash drop", True),
+        ("git stash drop stash@{1}", True),
+        ("git -C ../app stash clear", True),
+        ("git -C ../app push origin main", True),
+        ("git stash push -u -m tests", False),
+        ("git stash push", False),
+        ("git stash pop", False),
+        ("git reset -q", False),
+        ("git clean -n", False),
+        ("git checkout -b new", False),
+        ("git checkout main", False),
+        ("git status", False),
+        ("rm build.log", False),
+    ],
+)
+def test_the_rules_stop_git_from_throwing_work_away(command: str, asks: bool) -> None:
+    assert any(_matches(rule, command) for rule in ASK_FIRST) == asks
 
 
 def test_what_only_the_starter_allows_is_said_in_words_and_not_by_rules_for_deleting(
@@ -71,7 +111,16 @@ def test_what_only_the_starter_allows_is_said_in_words_and_not_by_rules_for_dele
     usual, words = settings["autoMode"]["soft_deny"]
     assert usual == "$defaults"
     (own,) = settings["permissions"]["additionalDirectories"]
-    for each in ("git push", "database", "einherjar stop", "~/.claude", "costs money", own):
+    for each in (
+        "git push",
+        "uncommitted work",
+        "untracked files",
+        "database",
+        "einherjar stop",
+        "~/.claude",
+        "costs money",
+        own,
+    ):
         assert each in words
 
 

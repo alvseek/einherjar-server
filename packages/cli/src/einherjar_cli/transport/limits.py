@@ -25,8 +25,9 @@ ASK_FIRST = (
     # push and publish
     "git push",
     "git push *",
-    "git * push",
-    "git * push *",
+    # Options come first there. `git * push *` would mean `git stash push` as well.
+    "git -* push",
+    "git -* push *",
     "gh release *",
     "gh pr merge *",
     "gh workflow run *",
@@ -47,6 +48,23 @@ ASK_FIRST = (
     "gcloud *",
     "ssh *",
     "scp *",
+    # throw away work that is not committed. It may be the user's own. `git clean -n` only looks.
+    "git reset --hard*",
+    "git -* reset --hard*",
+    "git clean -*f*",
+    "git -* clean -*f*",
+    "git checkout -- *",
+    "git checkout * -- *",
+    "git checkout .",
+    "git checkout -f*",
+    "git -* checkout -- *",
+    "git restore *",
+    "git -* restore *",
+    "git switch --discard-changes*",
+    "git stash drop*",
+    "git stash clear*",
+    "git -* stash drop*",
+    "git -* stash clear*",
     # databases
     "psql *",
     "mysql *",
@@ -59,7 +77,10 @@ ASK_FIRST = (
 #: 2026-12-31: without it, stopping all workers ran without a question.
 _TO_STARTER = (
     "Goes To The Starter: git push, publishing, deploying, any deletion outside the working "
-    "directory and {temp}, changing a database other than one that this session made for a test, "
+    "directory and {temp}, discarding, deleting or overwriting uncommitted work or untracked files "
+    "that this worker did not create, also inside the working directory (they can be the user's "
+    "own, such as a local configuration), changing a database other than one that this session "
+    "made for a test, "
     "stopping, closing or killing workers or programs that this session did not start (such as "
     "`einherjar stop` and `einherjar close-worker`), changing or deleting data of other people, "
     "changing Claude's own settings and files (`~/.claude`), installing, updating or removing "

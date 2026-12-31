@@ -144,6 +144,26 @@ class Repositories:
         return result.stdout.decode("utf-8", errors="replace").rstrip("\r\n")
 
 
+def is_held(path: Path, env: Mapping[str, str]) -> bool:
+    """Whether Git has this file as it is now, so that nothing is lost with it. In doubt, no."""
+    program = shutil.which("git", path=env.get("PATH") or env.get("Path"))
+    look = ["status", "--porcelain", "--ignored", "--untracked-files=all", "--", path.name]
+    if program is None:
+        return False
+    try:
+        result = subprocess.run(
+            [program, "--literal-pathspecs", "-C", str(path.parent), *look],
+            env={**env, "GIT_OPTIONAL_LOCKS": "0"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=_SECONDS,
+            **start_options(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and not result.stdout.strip()
+
+
 def _count(number: int, what: str) -> str:
     return f"{number} {what}{'' if number == 1 else 's'}"
 

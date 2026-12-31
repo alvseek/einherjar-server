@@ -13,6 +13,7 @@ The user can talk to the worker too, see ``talk.py``. An outcome belongs to whoe
 
 from __future__ import annotations
 
+import os
 import re
 import threading
 import time
@@ -27,7 +28,7 @@ from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, Question, Repl
 from einherjar_cli.keeper.gate import Gate
 from einherjar_cli.keeper.reading import last_said
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
-from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
+from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories, is_held, native
 from einherjar_cli.keeper.scripts import Look
 from einherjar_cli.keeper.talk import (
     CALLER,
@@ -66,6 +67,9 @@ PROJECT_PROMPT = (
     "- Begin your last reply with `Wrap-up complete`, or with `WRAP-UP INCOMPLETE` when anything "
     "of your own is not saved, committed or pushed.\n"
     "The repositories in your folder:\n"
+)
+NOT_IN_GIT = (
+    "It would replace a file that Git does not have as it is now, and this worker did not make it"
 )
 NOBODY = "Nobody is here to answer. Go on without it, and save what you can."
 
@@ -146,6 +150,8 @@ class Keeper(WithUser):
         #: How the wrap-up of the project ended, until somebody has looked at it.
         self._report: Reply | None = None
         self._has_tried_to_save = False
+        #: Files that this worker made, or changed when Git had them.
+        self._own_files: set[str] = set()
         self._end: str | None = None
         self.finished = threading.Event()
         #: What the files say.
@@ -541,6 +547,9 @@ class Keeper(WithUser):
                 with suppress(ClaudeClosed):
                     self._claude.deny(question, NO_TOOLS)
                 return
+        if question.is_routine and self._would_lose_work(question):
+            # Only this once: what Claude offers to remember would free every later one.
+            question = replace(question, is_routine=False, offers=(), reason=NOT_IN_GIT)
         if question.is_routine:
             with suppress(ClaudeClosed):
                 self._claude.allow(question)
@@ -559,6 +568,25 @@ class Keeper(WithUser):
                 return
             self._questions.append(question)
             self._show_first()
+
+    def _would_lose_work(self, question: Question) -> bool:
+        """Whether this replaces a file that the worker did not make and that Git does not have.
+
+        Claude Code never judges a change of a file in the worker's folder, so nobody else looks.
+        A file that the worker changed when nothing could be lost is its own from then on.
+        """
+        name = question.input.get("file_path") or ""
+        if question.tool not in ("Write", "Edit") or not name:
+            return False
+        path = Path(self._start.folder) / native(name)
+        key = os.path.normcase(os.path.realpath(path))
+        temp = self._start.temp and Path(os.path.realpath(self._start.temp))
+        if key in self._own_files or temp and temp in Path(os.path.realpath(path)).parents:
+            return False
+        if not path.exists() or is_held(path, self._start.env):
+            self._own_files.add(key)
+            return False
+        return question.tool == "Write"
 
     def withdrawn(self, request_id: str) -> None:
         with self._changed:

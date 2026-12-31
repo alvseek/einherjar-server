@@ -7,12 +7,13 @@ import os
 import threading
 
 import pytest
+from git_repositories import ENV, make
 from test_keeper import do, keep, start_of, turn, until  # noqa: F401 - keep is a fixture
 from test_talk import Held
 
 from einherjar_cli.keeper import records
 from einherjar_cli.keeper.gate import why_refused
-from einherjar_cli.keeper.service import Keeper
+from einherjar_cli.keeper.service import NOT_IN_GIT, Keeper
 
 PUSH = 'A=pu; B=sh; git "$A$B" origin HEAD'
 
@@ -128,3 +129,38 @@ def test_while_the_user_is_there_the_question_is_the_users(keep) -> None:  # noq
 )
 def test_the_reason_is_claude_codes_own(given: str, shown: str) -> None:
     assert why_refused(given).endswith(shown)
+
+
+OURS = {"matched_ask_rule": {"source": "flagSettings", "tool_name": "Write"}}
+
+
+def change(tool: str, path) -> str:
+    return f"because {tool} {path.as_posix()} {json.dumps(OURS)}"
+
+
+def test_a_file_that_git_does_not_have_is_replaced_only_with_a_yes(keep, tmp_path) -> None:  # noqa: F811
+    app = make(tmp_path, "app")
+    keeper = keep()
+    keeper._start.env.update(ENV)
+    changed, untracked = app / "first.txt", app / "local.json"
+    changed.write_text("his change", encoding="utf-8")
+    untracked.write_text("his", encoding="utf-8")
+    for his in (changed, untracked):
+        # A change of a part keeps the rest, and does not make the file the worker's.
+        assert turn(keeper, change("Edit", his))["event"] == "reply"
+        for is_yes, behavior in ((False, "deny"), (True, "allow")):
+            asked = turn(keeper, change("Write", his))
+            assert (asked["event"], asked["reason"], asked["also"]) == ("question", NOT_IN_GIT, [])
+            answer = do(keeper, "answer", question=asked["id"], allow=is_yes, reason="No.")
+            assert json.loads(answer["text"])["behavior"] == behavior
+
+
+def test_its_own_files_and_what_git_has_ask_nothing(keep, tmp_path) -> None:  # noqa: F811
+    app = make(tmp_path, "app")
+    keeper = keep()
+    keeper._start.env.update(ENV)
+    new, held = app / "new.txt", app / "first.txt"
+    for own in (new, held):
+        assert turn(keeper, change("Write", own))["event"] == "reply"
+        own.write_text("the worker's", encoding="utf-8")
+        assert turn(keeper, change("Write", own))["event"] == "reply"

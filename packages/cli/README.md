@@ -123,8 +123,8 @@ finishes its turn first.)
   has the size, or `null` when it took more than a second to count. The shared worker keeps one folder for all tasks until it is opened anew. A worker
   with a definition has none.
 - **Questions.** It asks before it touches another folder, and before what only you may allow: push,
-  publish, deploy, deleting outside its folder, changing a database, stopping other workers or
-  programs, other people's data, `~/.claude` and installed programs, sending files out of the PC, and
+  publish, deploy, deleting outside its folder, throwing away work that is not committed or files
+  that it did not make, changing a database, stopping other workers or programs, other people's data, `~/.claude` and installed programs, sending files out of the PC, and
   what costs money. `ask` then returns the question with its id, and `allow` or `deny` goes on.
   Several can be open at once: they are shown one after the other, and an answer returns the next
   one. An answer reaches only the question whose id it names, and only while that one is shown;
@@ -133,9 +133,11 @@ finishes its turn first.)
   goes (`-`) and what comes (`+`). `folder:` and `and later:` name what a yes allows beyond that,
   until the worker is closed. Of a long one the first 3,000 characters are shown, and how many are
   missing; `einherjar wait <ref> --whole` shows all of it.
-- **Who finds what to ask.** Three things do, one after the other. `reason:` in the question says
+- **Who finds what to ask.** Four things do. `reason:` in the question says
   which:
-    1. A short list of commands that push, publish, deploy or reach a database always asks.
+    1. A short list of commands always asks: those that push, publish, deploy or reach a database,
+       and those of Git that throw away uncommitted work, such as `git reset --hard`, `git clean -f`,
+       `git restore` and `git stash drop`. `git stash push` and `pop` are free.
     2. A look at script files. When a command runs one, such as `python tidy.py`, a small model
        (Haiku) reads the command, the file, the script files and modules beside it that it names, and
        the task. This takes about three seconds and $0.0003 to $0.0005 each time; the same command
@@ -144,9 +146,12 @@ finishes its turn first.)
     3. Claude Code's own judgement (its `auto` mode), which is told the list above in words. What it
        refuses becomes a question. A yes lets the worker try exactly this command again, once. A no
        reaches the worker with your reason.
+    4. The worker's own tool for writing a file asks before it replaces one that Git does not have
+       as it is now, unless this worker made it. An edit of a part does not ask.
 
   Your own settings of Claude Code stay as they are. When your message to the worker names an exact
-  command, Claude Code takes that for your permission, unless the short list has it.
+  command, Claude Code takes that for your permission, unless the short list has it. What the worker
+  reads in a file or on a web page did not count as permission when we tried it.
 - **What leaves this PC.** The look at scripts sends their text, the command and the task's title to
   Anthropic, with the same sign-in as the worker and as its conversation does. Set
   `EINHERJAR_SCRIPT_CHECK` to `off` to do without it, for workers opened from then on.
