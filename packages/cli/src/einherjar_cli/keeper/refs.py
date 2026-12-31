@@ -12,8 +12,9 @@ from einherjar_cli.state.paths import turn_dir
 
 SHORTEST = 4
 _OPENCODE = "ses_"
-#: OpenCode's own refs have 30 characters, those that this client makes have 36.
-_WHOLE_OPENCODE = 30
+#: OpenCode's own refs have 30 characters, those that this client makes have 36. So 30 can also be
+#: the beginning of one of ours.
+_WHOLE_OPENCODE = (30, 36)
 _WHOLE_UUID = 36
 _DASHES = (8, 13, 18, 23)
 _LISTED = 10
@@ -32,7 +33,7 @@ def _begins_uuid(text: str) -> bool:
 
 def _is_whole(text: str) -> bool:
     if text.startswith(_OPENCODE):
-        return len(text) >= _WHOLE_OPENCODE
+        return len(text) >= _WHOLE_OPENCODE[-1]
     return len(text) == _WHOLE_UUID and _begins_uuid(text)
 
 
@@ -95,6 +96,8 @@ def complete(typed: str, *, may_be_agent: bool = False) -> str:
             f"{typed!r} can be an agent's name or the beginning of a session ref. Nothing was "
             f"sent. For the session, give more of its ref:{_describe(found)}"
         )
+    if not found and is_opencode and len(typed) in _WHOLE_OPENCODE:
+        return typed
     if not found:
         raise RefError(
             f"no session on this machine has a ref that begins with {typed!r}; "

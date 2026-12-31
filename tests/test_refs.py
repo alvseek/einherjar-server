@@ -52,6 +52,23 @@ def test_a_beginning_that_fits_one_session_is_enough() -> None:
         refs.complete("ses_01ab")  # Capitals count in OpenCode's refs.
 
 
+@pytest.mark.parametrize("length", [30, 33, 35])
+def test_a_long_beginning_of_an_opencode_ref_is_no_whole_one(length: int) -> None:
+    made_here = "ses_0123456789abcdef0123456789abcdef"
+    log_path(made_here).parent.mkdir(parents=True)
+    log_path(made_here).touch()
+    assert refs.complete(made_here[:length]) == made_here
+    log_path(made_here[:-1] + "0").touch()
+    with pytest.raises(refs.RefError, match="fits 2 sessions"):
+        refs.complete(made_here[:length])
+
+
+def test_a_long_opencode_ref_that_nobody_recorded() -> None:
+    assert refs.complete(OPENCODE) == OPENCODE  # OpenCode's own refs have this length.
+    with pytest.raises(refs.RefError, match="no session on this machine"):
+        refs.complete(OPENCODE + "123")
+
+
 def test_a_whole_ref_needs_no_record() -> None:
     for ref in (A, A.upper(), OPENCODE, "ses_0123456789abcdef0123456789abcdef"):
         assert refs.complete(ref) == ref
