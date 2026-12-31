@@ -706,3 +706,113 @@ def test_a_worker_that_does_not_react_is_not_joined(connector: Running) -> None:
     finally:
         over.set()
         server.close()
+
+
+# --- the talk on voice's own page, and the way home ---------------------------------------------
+
+BRING = "Bring me back, nothing to report."
+BYE = "You are on your way."
+WAY = {
+    BRING: [["asks to go", "nothing"], ["cached", 3600], ["say", BYE], ["end", BYE]],
+    "back": [["asks to go", "note"], ["end", "Bye."]],
+    "back, no": [["asks to go", "note"], ["hang"]],
+    "build": [["cached", 300], ["say", "The arena is half built."], ["end", "Half."]],
+}
+
+
+@pytest.fixture
+async def kept(shell: Shell, connector: Running, claude_home: Path) -> Talking:
+    """An open agent whose session is written to its file, with a voice that knows the way home."""
+    (claude_home.parent / "kept").mkdir()
+    await shell.ask("unreal", "learn", theme="build the arena")
+    ref = shell.ref
+    await shell.ask(ref, f"learn {json.dumps(WAY)}", theme="build the arena")
+    await shell.ask(ref, "build")
+    hello(connector, can=["go_home"])
+    return Talking(connector, ref)
+
+
+def talked(messages: list[dict]) -> list[tuple]:
+    return [
+        (each["who"], each["text"].partition("{")[0].strip())
+        for each in messages
+        if each["kind"] == "said"
+    ]
+
+
+async def test_the_talk_on_the_page_and_the_way_home(kept: Talking, shell: Shell) -> None:
+    kept.tell("join")
+    cache = await off(kept.until, "cache")
+    assert cache["lifetime"] == 300 and abs(cache["at"] / 1000 - time.time()) < 60
+    kept.tell("history")
+    before = []
+    while (message := await off(kept.next))["kind"] != "history_ready":
+        before.append(message)
+    said = talked(before)
+    assert said[-2:] == [("other", "build"), ("agent", "The arena is half built.")]
+    first = [each for each in before if each["kind"] == "said"][-1]
+    assert abs(first["at"] / 1000 - time.time()) < 60
+
+    kept.say(BRING, spoken=True)
+    after = []
+    while (message := await off(kept.next))["kind"] != "go_home":
+        after.append(message)
+    assert message["report"] == "nothing"
+    # All that was said is on the page before they go, and without what was put around it.
+    assert talked(after) == [("user", BRING), ("agent", BYE)]
+    words = next(each for each in after if each["kind"] == "said")
+    assert words["spoken"] and words["number"] > first["number"]
+    assert next(each for each in after if each["kind"] == "cache")["lifetime"] == 3600
+    kept.tell("leave", id="9", note=False)
+    assert not [each for each in kept.rest() if each["kind"] in ("said", "note")]
+    await shell.ask(kept.ref, "tools")
+    assert "They go back when this reply has ended" in shell.reply
+
+
+async def test_the_page_goes_on_with_a_new_session_and_again_from_the_start(kept: Talking) -> None:
+    kept.join()
+    kept.tell("history")
+    await off(kept.until, "history_ready")
+    kept.say("/clear")
+    await off(kept.until, "work", now="answer")
+    kept.say("quick words")
+    said = await off(kept.until, "said", who="user")
+    assert said["text"] == "quick words"
+    kept.tell("history")
+    again = await off(kept.until, "said")
+    assert again["number"] == 1 and again["text"] == "quick words"
+
+
+async def test_nobody_brings_home_who_did_not_ask(kept: Talking, shell: Shell) -> None:
+    await shell.ask(kept.ref, "back")  # The agent who started it.
+    kept.join()
+    await off(kept.rest)
+    assert not [each for each in kept.rest() if each["kind"] == "go_home"]
+    kept.say("back, no")
+    await off(kept.until, "arrived")
+    await asyncio.sleep(0.3)
+    kept.tell("stop", id="7", scope="reply")
+    assert not [each for each in await off(kept.rest) if each["kind"] == "go_home"]
+    kept.tell("leave", id="9", note=False)
+    await shell.ask(kept.ref, "tools")
+    answers = [each["content"][0]["text"][:16] for each in json.loads(shell.reply)[2]]
+    assert answers == ["Nothing was done", "They go back whe"]
+
+
+async def test_a_voice_that_does_not_know_the_way_gets_no_word_of_it(
+    shell: Shell, connector: Running
+) -> None:
+    await shell.ask("unreal", "learn")
+    talk = Talking(connector, shell.ref)
+    await shell.ask(talk.ref, f"learn {json.dumps(WAY)}")
+    hello(connector)
+    talk.join()
+    talk.say("back")
+    assert not [each for each in await off(talk.rest) if each["kind"] == "go_home"]
+    talk.tell("leave", id="9", note=False)
+    await shell.ask(talk.ref, "heard")
+    assert "bring them back" not in shell.reply
+    await shell.ask(talk.ref, "tools")
+    offered, answers = json.loads(shell.reply)[1:]
+    assert [each["name"] for each in offered["tools"]] == ["bring_user_back"]
+    assert answers[0]["isError"] and "/talk --switch home" in answers[0]["content"][0]["text"]

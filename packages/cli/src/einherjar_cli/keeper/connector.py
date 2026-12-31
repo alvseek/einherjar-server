@@ -23,8 +23,9 @@ from pathlib import Path
 from typing import BinaryIO
 
 from einherjar_cli.keeper import link, records
-from einherjar_cli.keeper.reading import NoTranscript, write_page
+from einherjar_cli.keeper.reading import write_page
 from einherjar_cli.keeper.records import OpenWorker
+from einherjar_cli.keeper.transcript import AGENT, OTHER, USER, NoTranscript, Said, Transcript
 from einherjar_cli.keeper.turns import ask_keeper
 
 _PROTOCOL = 1
@@ -40,6 +41,12 @@ _QUESTION_SECONDS = 2
 _SHORT = 200
 #: A line may have 1,000,000 bytes, and one sign can take six of them.
 _MOST = 150_000
+_LONGER = "\n\n… It is longer than this page takes."
+#: How often the session of the one they read is looked at, and how much of it they get.
+_READ_SECONDS = 0.25
+_MESSAGES = 200
+#: For the last words of a turn, which the session gets a moment after voice.
+_LAST_WORDS_SECONDS = 1.0
 
 
 def _one_line(text: str, length: int) -> str:
@@ -53,6 +60,22 @@ def _agent(worker: OpenWorker, ref: str) -> dict:
     if worker.agent:
         agent["name"] = _one_line(worker.agent, _SHORT)
     return {**agent, "state": worker.state}
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= _MOST else text[: _MOST - len(_LONGER)] + _LONGER
+
+
+def _as_agreed(said: Said) -> dict:
+    more = {"name": said.name, "at": said.at, "spoken": said.is_spoken}
+    named = {name: value for name, value in more.items() if value}
+    return {"number": said.number, "who": said.who, "text": _cut(said.text), **named}
+
+
+def _home(worker: OpenWorker) -> Path | None:
+    """Where the worker's Claude keeps its sessions, which can be another place than ours."""
+    known = records.read_known(worker.session_ref)
+    return Path(known.claude_home) if known and known.claude_home else None
 
 
 def _within(
@@ -97,6 +120,13 @@ class _Joined:
     asked: dict | None = None
     is_whole: bool = True
     reader: threading.Thread | None = None
+    #: Since they read it: its session, and the last thing that it said there and to voice.
+    session: Transcript | None = None
+    is_read_by: threading.Thread | None = None
+    reading: threading.Lock = field(default_factory=threading.Lock)
+    last_number: int = 0
+    last_read: str = ""
+    last_reply: str = ""
 
 
 class Connector:
@@ -116,6 +146,8 @@ class Connector:
         self._todo: queue.Queue[dict] = queue.Queue()
         self._with: _Joined | None = None
         self._talks: list[_Joined] = []
+        #: What this version of voice can do.
+        self._can: list[str] = []
 
     def run(self) -> None:
         """Until the input is closed."""
@@ -128,8 +160,9 @@ class Connector:
                 continue
             if message.get("kind") == "hello" and not self._has_begun:
                 self._has_begun = True
+                self._can = [each for each in message.get("can") or () if isinstance(each, str)]
                 can = {
-                    "can": ["stop", "questions", "talk", "note", "page"],
+                    "can": ["stop", "questions", "talk", "note", "page", "said"],
                     "replaces": ["workers"],
                 }
                 self._say({"kind": "ready", "protocol": _PROTOCOL, **can})
@@ -276,7 +309,7 @@ class Connector:
                 line = link.Line(link.connect(worker.keeper, worker.key))
             except link.NotReachable:
                 return {}
-            line.send({"do": "join"})
+            line.send({"do": "join", "can": self._can})
             first = line.receive(_JOIN_SECONDS) or {}
             if first.get("kind") != "joined":
                 line.close()
@@ -375,7 +408,7 @@ class Connector:
         if worker is not None:
             try:
                 asked = joined.asked["text"] if joined.asked else ""
-                page = write_page(worker.session_ref, joined.title, asked)
+                page = write_page(worker.session_ref, joined.title, asked, _home(worker))
                 self._say({"kind": "page_ready", "agent": ref, "path": str(page)})
                 return
             except NoTranscript:
@@ -384,10 +417,66 @@ class Connector:
                 code, why = "failed", _one_line(f"The page was not written: {exc}", _SHORT)
         self._say({"kind": "refused", "to": "page", "agent": ref, "code": code, "why": why})
 
+    # --- the talk on voice's own page -----------------------------------------------------
+
+    def _on_history(self, message: dict) -> None:
+        joined = self._joined_as(message)
+        if joined is None:
+            why = "You are not with this agent any more."
+            named = {"to": "history", "agent": message["agent"], "code": "closed", "why": why}
+            self._say({"kind": "refused", **named})
+            return
+        with joined.reading:
+            joined.session, joined.last_number = None, 0
+        # Beside the talk: a long session takes a moment.
+        if joined.is_read_by is None:
+            joined.is_read_by = self._start(self._follow, joined)
+
+    def _follow(self, joined: _Joined) -> None:
+        while self._with is joined:
+            with joined.reading:
+                self._read_on(joined)
+            time.sleep(_READ_SECONDS)
+
+    def _read_on(self, joined: _Joined) -> None:
+        workers = records.open_workers()
+        worker = next((each for each in workers if each.keeper == joined.keeper), None)
+        if worker is None:
+            return
+        is_first = joined.session is None
+        if is_first or joined.session.ref != worker.session_ref:
+            # A new session goes on with the numbers of the one before.
+            home = _home(worker)
+            joined.session = Transcript(worker.session_ref, home, number=joined.last_number)
+        new = joined.session.new()
+        joined.last_number = new[-1].number if new else joined.last_number
+        if is_first:
+            begins = [n for n, said in enumerate(new) if said.who in (USER, OTHER)]
+            new = new[begins[-_MESSAGES] :] if len(begins) > _MESSAGES else new
+        for said in new:
+            if said.who == AGENT:
+                joined.last_read = said.text
+            self._say({"kind": "said", "agent": joined.id, **_as_agreed(said)})
+        if is_first:
+            self._say({"kind": "history_ready", "agent": joined.id})
+
+    def _read_last_words(self, joined: _Joined) -> None:
+        """Before they go: afterwards the page gets nothing more."""
+        deadline = time.monotonic() + _LAST_WORDS_SECONDS
+        while joined.is_read_by is not None and time.monotonic() < deadline:
+            with joined.reading:
+                if joined.session is not None:
+                    self._read_on(joined)
+                if joined.last_read == joined.last_reply:
+                    return
+            time.sleep(0.05)
+
     # --- what its keeper says -------------------------------------------------------------
 
     def _read(self, joined: _Joined) -> None:
         for message in joined.line:
+            if message.get("kind") == "go_home":
+                self._read_last_words(joined)
             with self._changing:
                 self._pass_on(joined, message)
         joined.line.close()
@@ -410,9 +499,10 @@ class Connector:
                 joined.words.discard(message["id"])
             elif kind == "note":
                 joined.notes.discard(message["id"])
-            if len(message.get("text") or "") > _MOST:
-                cut = "\n\n… It is longer. Read the page of this conversation."
-                message = {**message, "text": message["text"][:_MOST] + cut}
+            elif kind == "reply":
+                joined.last_reply = message["text"]
+            if message.get("text"):
+                message = {**message, "text": _cut(message["text"])}
             self._say({**message, "agent": joined.id})
 
     def _pass_question(self, joined: _Joined, asked: dict | None) -> None:
@@ -475,6 +565,7 @@ _HANDLED = {
     "answer": "_on_answer",
     "stop": "_on_stop",
     "page": "_on_page",
+    "history": "_on_history",
 }
 
 

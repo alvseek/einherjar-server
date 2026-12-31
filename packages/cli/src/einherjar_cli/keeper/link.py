@@ -103,11 +103,12 @@ class Server:
         keeper: str,
         key: str,
         handle: Callable[[Request], tuple[Answer, Callable]],
-        talk: Callable[[Line], None] | None = None,
+        talk: Callable[[Line, tuple[str, ...]], None] | None = None,
     ) -> None:
         """``handle`` gives the answer, and what to do when it could not be delivered.
 
-        ``talk`` gets the connection of a request to join, until it is over.
+        ``talk`` gets the connection of a request to join, until it is over, and what the program
+        that joins can do.
         """
         self._talk = talk
         self._address = address_of(keeper)
@@ -142,7 +143,7 @@ class Server:
             if request.get("do") == "join" and self._talk is not None:
                 line = Line(connection)
                 try:
-                    self._talk(line)
+                    self._talk(line, tuple(request.get("can") or ()))
                 finally:
                     line.close()
                 return

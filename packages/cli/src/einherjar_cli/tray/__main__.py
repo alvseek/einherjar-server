@@ -73,7 +73,8 @@ def _menu(icon):
         return lambda: threading.Thread(target=act, args=args, daemon=True).start()
 
     def read(worker) -> None:
-        from einherjar_cli.keeper.reading import NoTranscript, write_page
+        from einherjar_cli.keeper.reading import write_page
+        from einherjar_cli.keeper.transcript import NoTranscript
 
         try:
             webbrowser.open(write_page(worker.session_ref, worker.task).as_uri())

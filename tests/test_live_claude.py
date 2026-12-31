@@ -25,9 +25,10 @@ from test_open_claude import REF, Heard, _is_running
 from test_talk import Held
 from test_temporary import link
 
-from einherjar_cli.keeper import records, temporary
+from einherjar_cli.keeper import records, temporary, way_home
 from einherjar_cli.keeper.claude import OPEN_OPTIONS, OpenClaude, Question
 from einherjar_cli.keeper.service import Keeper, Start
+from einherjar_cli.keeper.transcript import AGENT, OTHER, TOOL, USER, Transcript
 from einherjar_cli.transport.limits import limit_options
 
 pytestmark = pytest.mark.skipif(
@@ -442,4 +443,58 @@ def test_it_writes_a_note_about_the_talk(tmp_path) -> None:
         assert "agent" in after["text"].lower()
     finally:
         line.heard.put(None)
+        keeper.handle({"do": "kill"})
+
+
+def test_it_brings_the_user_back_when_they_ask_and_only_then(tmp_path) -> None:
+    pid, ref = os.getpid(), str(uuid.uuid4())
+    worker = records.OpenWorker(
+        "k", pid, records.process_birth(pid), "", ref, str(tmp_path), "spawn"
+    )
+    limits = limit_options(tmp_path, may_save=False, temp=tmp_path / "temp")
+    argv = [CLAUDE, *OPEN_OPTIONS, *LEAN, *way_home.OPTIONS, *limits, "--session-id", ref]
+    argv[argv.index("claude-haiku-5-5")] = "claude-sonnet-5-6"
+    home = Path(ENV.get("CLAUDE_CONFIG_DIR", Path.home() / ".claude"))
+    keeper = Keeper(worker, Start(argv, str(tmp_path), ENV, ref, "spawn"))
+
+    def talk(*texts: str) -> list[dict]:
+        """One talk, each text after the end of the turn before it."""
+        line = Held()
+        threading.Thread(target=keeper.talk, args=(line, ("go_home",)), daemon=True).start()
+        for number, text in enumerate(texts, 1):
+            line.heard.put(
+                {"kind": "say", "id": str(number), "text": text, "spoken": True, "when": "ask"}
+            )
+            deadline = time.monotonic() + 60
+            while sum(said.get("now") == "answer" for said in line.said) < number:
+                assert time.monotonic() < deadline, line.said
+                time.sleep(0.05)
+        time.sleep(0.2)
+        line.heard.put(None)
+        time.sleep(0.2)
+        print(json.dumps([said for said in line.said if said["kind"] != "work"], indent=1))
+        return line.said
+
+    def ways(said: list[dict]) -> list[str]:
+        return [each["report"] for each in said if each["kind"] == "go_home"]
+
+    try:
+        task = "We plan a game. Use the harbour map. Reply with just OK."
+        assert keeper.handle({"do": "turn", "prompt": task})[0]["event"] == "reply"
+        said = talk(
+            "Should we bring back the old map, or go back to four players? One sentence.",
+            "okay bring me back to admiral, no need to report anything",
+        )
+        assert ways(said) == ["nothing"]
+        (first, *_, last) = [each for each in said if each["kind"] == "cache"]
+        assert abs(last["at"] / 1000 - time.time()) < 60 and last["at"] > first["at"]
+        assert last["lifetime"] in (300, 3600)
+        assert ways(talk("Two players only. And bring me back to the admiral.")) == ["note"]
+        words = [(each.who, each.text) for each in Transcript(ref, home).new() if each.who != TOOL]
+        assert words[0] == (OTHER, task) and words[1][0] == AGENT
+        assert (USER, "Two players only. And bring me back to the admiral.") in words
+        # The agent who started it cannot send them anywhere, nor does it know of the tool.
+        answer = keeper.handle({"do": "turn", "prompt": "Reply with just OK."})[0]
+        assert answer["event"] == "reply"
+    finally:
         keeper.handle({"do": "kill"})

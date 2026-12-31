@@ -230,7 +230,7 @@ class Keeper(WithUser):
                 return self._ended_answer()
             if self._talk is not None or self._is_busy:
                 return self._refuse_caller() or self._busy()
-            self._undelivered = None
+            self._undelivered = self._cached = None
             before = self.worker.session_ref
             self._turn_begins(CALLER)
             self._set(state="working")

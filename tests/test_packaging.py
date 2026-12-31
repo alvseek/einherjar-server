@@ -64,7 +64,7 @@ def _dependency_names(requirements: list[str]) -> set[str]:
 def _assert_client_requirements(requirements: list[str]) -> None:
     unconditional = [requirement for requirement in requirements if ";" not in requirement]
     conditional = [requirement.partition(";") for requirement in requirements if ";" in requirement]
-    assert _dependency_names(unconditional) == {"httpx", "keyring"}
+    assert _dependency_names(unconditional) == {"httpx", "keyring", "markdown-it-py"}
     assert _dependency_names([requirement for requirement, _, _ in conditional]) == {
         "pillow",
         "pystray",

@@ -16,12 +16,15 @@ import uuid
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 
+from einherjar_cli.keeper import way_home
 from einherjar_cli.keeper.claude import ClaudeClosed, Reply
 from einherjar_cli.keeper.link import Line
 
 CALLER, USER, NOTE = "caller", "user", "note"
 USER_SPEAKS = "[The user speaks to you directly now, not the agent who started you.]"
 CALLER_SPEAKS = "[The agent who started you speaks to you again, not the user.]"
+#: Said with their first words, because Claude may have put the tool out of its sight.
+BACK_HINT = f"[Only if they ask you to bring them back: use the tool {way_home.TOOL}.]"
 SPOKEN = "[spoken] "
 USER_IS_THERE = (
     "the user is talking to this agent now, so nothing was done. Try again later; "
@@ -68,6 +71,8 @@ class Talk:
     #: Nothing was said yet since they came.
     is_new: bool = True
     has_left: bool = False
+    #: The program can take them home when the agent says so.
+    can_go_home: bool = False
 
     def tell(self, kind: str, **more) -> None:
         self.line.send({"kind": kind, **more})
@@ -108,12 +113,17 @@ class WithUser:
         self._owed: list[tuple[Talk, str]] = []
         self._written_now: list[tuple[Talk, str]] = []
         self._owner_before = CALLER
+        #: They asked the agent to bring them back in this turn: ``note`` or ``nothing``.
+        self._way_home = ""
+        #: When the last request went out, and the last one that had an answer.
+        self._asked_at = 0.0
+        self._cached: dict | None = None
 
     # --- coming and going -------------------------------------------------------------------
 
-    def talk(self, line: Line) -> None:
-        """Serve one connection until it is over."""
-        talk = Talk(line)
+    def talk(self, line: Line, can: tuple[str, ...] = ()) -> None:
+        """Serve one connection until it is over. ``can``: what the program at its end knows."""
+        talk = Talk(line, can_go_home="go_home" in can)
         earlier = self._last_said or self._said_before()
         if self._join(talk, earlier):
             try:
@@ -139,6 +149,8 @@ class WithUser:
             self._talk = talk
             self._set(is_joined=True)
             talk.tell("joined")
+            if self._cached is not None:
+                talk.tell("cache", **self._cached)
             if earlier:
                 talk.tell("reply", text=earlier, earlier=True)
             if self._is_busy and not self._is_untaken:
@@ -242,7 +254,8 @@ class WithUser:
             ready.append(talk.waiting.pop(0))
         text = "\n\n".join(map(str, ready))
         if talk.is_new and not ready[0].is_command:
-            text, talk.is_new = f"{USER_SPEAKS}\n{text}", False
+            hint = f"\n\n{BACK_HINT}" if talk.can_go_home else ""
+            text, talk.is_new = f"{USER_SPEAKS}\n{text}{hint}", False
         key = str(uuid.uuid4())
         self._sent = key, talk, [words.id for words in ready]
         self._begin(owner=USER, user_spoke=True)
@@ -329,6 +342,7 @@ class WithUser:
         self._owner = owner or self._owner
         self._turn += 1
         self._since, self._doing, self._has_his = self._now(), None, False
+        self._way_home = ""
         if self._talk is not None and not self._is_untaken:
             self._tell_begun(self._talk)
 
@@ -403,8 +417,29 @@ class WithUser:
 
     def works(self, now: str, name: str | None = None, count: int | None = None) -> None:
         with self._changed:
+            if now == "asked":
+                self._asked_at = self._now()
             if self._is_busy and self._end is None and not self._is_untaken:
                 self._tell_work(now, name=name, count=count)
+
+    def answered(self, lifetime: int | None) -> None:
+        with self._changed:
+            at, before = round(self._asked_at * 1000), self._cached or {}
+            if not at or before.get("at") == at:
+                return
+            lifetime = lifetime or before.get("lifetime")
+            self._cached = {"at": at, **({"lifetime": lifetime} if lifetime else {})}
+            if self._talk is not None:
+                self._talk.tell("cache", **self._cached)
+
+    def wants_home(self, report: str) -> str:
+        with self._changed:
+            if self._talk is None or self._owner != USER or not self._has_his:
+                return way_home.NOT_ASKED
+            if not self._talk.can_go_home:
+                return way_home.NOT_KNOWN
+            self._way_home = report
+            return way_home.ON_THE_WAY
 
     def _tell_end(self, reply: Reply) -> None:
         """The last words of a turn, when they were not said already, and how it ended."""
@@ -415,6 +450,9 @@ class WithUser:
         end = "aborted" if reply.was_interrupted else "error" if reply.is_error else "answer"
         self._tell_work("refusal" if reply.is_refusal else end)
         self._doing = None
+        if self._way_home and self._talk is not None and not reply.was_interrupted:
+            self._talk.tell("go_home", report=self._way_home)
+        self._way_home = ""
 
     def _of_caller(self, prompt: str) -> str:
         """The agent speaks again after the user did."""

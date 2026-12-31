@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 import uuid
+from datetime import UTC, datetime
 
 if "json" in sys.argv:
     # One question and one answer, as for the look at a script. The text itself says what comes.
@@ -34,7 +35,10 @@ heard = []
 def content(option):
     if option not in sys.argv:
         return None
-    with open(sys.argv[sys.argv.index(option) + 1], "rb") as file:
+    given = sys.argv[sys.argv.index(option) + 1]
+    if given.startswith("{"):
+        return given
+    with open(given, "rb") as file:
         return file.read().decode()
 
 
@@ -190,19 +194,52 @@ def take_back(request_ids):
         arrived.notify_all()
 
 
+BACK = "bring_user_back"
+#: What the keeper's own tool answered.
+came_back = []
+
+
+def use_voice(method, params):
+    """One message to the tools that the keeper itself offers."""
+    request_id = uuid.uuid4().hex
+    message = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+    request = {"subtype": "mcp_message", "server_name": "voice", "message": message}
+    say(type="control_request", request_id=request_id, request=request)
+    with arrived:
+        arrived.wait_for(lambda: request_id in decisions)
+    return decisions[request_id]["mcp_response"]["result"]
+
+
+def keep(kind, content):
+    """Into the session's file, when a test has made the folder for it."""
+    folder = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", ""), "projects", "kept")
+    if os.path.isdir(folder):
+        now = datetime.now(UTC).isoformat()
+        row = {"type": kind, "timestamp": now, "message": {"content": content}}
+        with open(os.path.join(folder, f"{session}.jsonl"), "a", encoding="utf-8") as file:
+            file.write(json.dumps(row) + "\n")
+
+
 #: What to do for a text, as `learn` was told.
 scripts = {}
 
 
 def play(steps):
     """[["say", text], ["ask", command], ["tool", name], ["hang"], ["end", text],
-    ["call", tool, input]]"""
+    ["call", tool, input], ["asks to go", report], ["cached", seconds]]"""
     say(type="system", subtype="status", status="requesting")
     for what, *more in steps:
         if what == "say":
             piece = {"type": "content_block_delta", "delta": {"type": "text_delta"}}
             say(type="stream_event", event=piece)
             say(type="assistant", message={"content": [{"type": "text", "text": more[0]}]})
+            keep("assistant", [{"type": "text", "text": more[0]}])
+        elif what == "asks to go":
+            given = {"name": BACK, "arguments": {"report": more[0]}}
+            came_back.append(use_voice("tools/call", given))
+        elif what == "cached":
+            name = "ephemeral_1h_input_tokens" if more[0] == 3600 else "ephemeral_5m_input_tokens"
+            say(type="assistant", message={"content": [], "usage": {"cache_creation": {name: 9}}})
         elif what == "ask":
             if ask(uuid.uuid4().hex, tool="Bash", command=more[0]) is None:
                 return finish(None, "error_during_execution")
@@ -224,6 +261,8 @@ def play(steps):
 def turn(text):
     global session
     heard_text = text
+    keep("user", text)
+    text = text.partition("\n\n[Only if they ask")[0]
     if text.startswith("[The user has left"):
         heard.append("note")
         return play(scripts.get("note", [["end", "They talked."]]))
@@ -316,6 +355,10 @@ def turn(text):
         for tool in wrap.get("use", ()):
             use(tool)
         return finish(wrap["say"])
+    if word == "tools":
+        given = {"protocolVersion": "2025-06-18"}
+        found = [use_voice("initialize", given), use_voice("tools/list", {}), came_back]
+        return finish(json.dumps(found))
     if word == "env":
         return finish(os.environ.get(rest, "(not set)"))
     if word == "where":

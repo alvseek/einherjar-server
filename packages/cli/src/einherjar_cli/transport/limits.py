@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from einherjar_cli.keeper import way_home
 from einherjar_cli.keeper.claude import FILE_TOOLS
 
 PROJECT_FILE = ".einherjar.json"
@@ -209,5 +210,5 @@ def limit_options(folder: Path, *, may_save: bool, temp: Path) -> list[str]:
         "--append-system-prompt",
         INSTRUCTION + _OWN_FOLDER.format(temp=temp),
     ]
-    tools = AWAKENING_TOOLS + (MEMORY_TOOLS + PROJECT_TOOLS if may_save else ())
+    tools = (way_home.TOOL, *AWAKENING_TOOLS) + (MEMORY_TOOLS + PROJECT_TOOLS if may_save else ())
     return [*options, "--allowedTools", ",".join(dict.fromkeys(tools))]

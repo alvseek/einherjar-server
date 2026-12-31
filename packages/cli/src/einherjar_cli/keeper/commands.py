@@ -12,8 +12,9 @@ from typing import TextIO
 
 from einherjar_cli.keeper import link, records, temporary
 from einherjar_cli.keeper.asking import for_terminal
-from einherjar_cli.keeper.reading import NoTranscript, write_page
+from einherjar_cli.keeper.reading import write_page
 from einherjar_cli.keeper.records import OpenWorker
+from einherjar_cli.keeper.transcript import NoTranscript
 from einherjar_cli.keeper.turns import WorkerTurn, ask_keeper
 
 #: Commands that need neither the registry nor a sign-in, so that nothing slows a stop down.

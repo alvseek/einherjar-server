@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from einherjar_cli.keeper import way_home
 from einherjar_cli.keeper.claude import FILE_TOOLS, OPEN_OPTIONS
 from einherjar_cli.transport.adapters import (
     OPENCODE_DEFAULT_MODEL,
@@ -34,7 +35,10 @@ def opened(request: TurnRequest, tmp_path: Path) -> list[str]:
     assert argv[: len(OPEN_OPTIONS) + 1] == ["claude", *OPEN_OPTIONS]
     assert "--dangerously-skip-permissions" not in argv
     assert request.prompt not in argv
-    return argv[len(OPEN_OPTIONS) + 1 : argv.index("--permission-mode")]
+    own = argv[len(OPEN_OPTIONS) + 1 : argv.index("--permission-mode")]
+    # The tool that brings the user back is offered to each of them.
+    assert own[-2:] == list(way_home.OPTIONS)
+    return own[:-2]
 
 
 def test_claude_new_uses_session_id(tmp_path: Path) -> None:

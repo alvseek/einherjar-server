@@ -111,7 +111,9 @@ finishes its turn first.)
   `unfinished` for every open one.
 - **Reading.** `read` opens the conversation at its newest message, at the bottom. The page does not
   follow the worker: run `read` again for what is new. An open page that is refreshed after that
-  keeps its place when you were reading further up.
+  keeps its place when you were reading further up. Bold text, tables and code are drawn. HTML in a
+  message stays text, pictures are not loaded, and credentials that are recognized in what a tool
+  was given are hidden.
 - **Folder.** The worker may read and write where it was started, or in `--folder`. On an existing
   session `--folder` moves it.
 - **Temporary files.** Each worker has a folder of its own for them, on Windows
@@ -210,6 +212,13 @@ The user can also talk to a worker there. A turn belongs to whoever began it:
   while the user is with it, not even the hour.
 - When the user leaves and wants it, the worker writes a short note for the agent, in a turn of its
   own that uses no tools. A command that comes meanwhile waits for it, two minutes at most.
+- When the user asks for it in their own words, such as "bring me back to Admiral", the worker brings
+  them back with a tool of its own, after its reply. With "nothing to report" no note is written.
+  It works only in a turn that the user began, not in a worker from a definition, and only with a
+  voice that knows it.
+- Voice can show the conversation on its own page while it goes on. It is read from the file in
+  which Claude Code keeps the session, so a reply appears there when a whole block of it is written.
+- Voice shows how old the worker's prompt cache is, from the time of its last request.
 - A question that is too long for one message, over 150,000 characters, can only be denied there.
 - A worker that client 0.8.0 or older opened cannot be joined. Close it and open it again.
 

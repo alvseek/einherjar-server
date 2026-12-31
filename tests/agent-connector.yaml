@@ -8,7 +8,8 @@ protocol: 1
 
 # ---- what is needed when ---------------------------------------------------------------------------
 # `step` at a message says when it is needed: 2 for seeing which agents are there, their questions, and "stop everything";
-# 3 for talking to one of them; 4 for the note it writes when he leaves. A connector that begins with step 2 handles
+# 3 for talking to one of them; 4 for the note it writes when he leaves; 5 for joro-voice's own page of the talk, for the age of
+# the prompt cache, and for an agent that brings him home. A connector that begins with step 2 handles
 # hello and stop, and sends ready, here, question and stopped. Nothing else is asked of it, because its `can` does not
 # name it.
 
@@ -97,6 +98,10 @@ $defs:
     properties:
       kind: {const: hello}
       protocol: {type: integer, const: 1}
+      can:
+        type: array
+        items: {type: string}
+        description: "What joro-voice understands beyond step 4. go_home: the message of that name. Absent in versions that know none"
   stop:
     step: 2
     description: >
@@ -178,6 +183,16 @@ $defs:
     type: object
     required: [kind, agent]
     properties: {kind: {const: page}, agent: {type: string}}
+  history:
+    step: 5
+    description: >
+      He wants to read the talk with the agent he has joined on joro-voice's own page. Only when `can` names said. The connector sends what was
+      said there so far as `said`, the oldest first and at most the last 200 messages with all that followed them, and then `history_ready`,
+      within 10 seconds, or `refused`. From then on, until he leaves, each new thing comes as `said` at once. Asked again, it is sent again, with
+      the same numbers. When it is refused with the code older, joro-voice asks for `page` instead.
+    type: object
+    required: [kind, agent]
+    properties: {kind: {const: history}, agent: {type: string}}
 
   # ---- from the connector to joro-voice ----------------------------------------------------------------
   ready:
@@ -189,8 +204,8 @@ $defs:
       protocol: {type: integer, const: 1}
       can:
         type: array
-        items: {enum: [stop, questions, talk, note, page]}
-        description: "What it handles. stop: `stop` with everything. talk: join, leave, say, answer and `stop` with reply"
+        items: {enum: [stop, questions, talk, note, page, said]}
+        description: "What it handles. stop: `stop` with everything. talk: join, leave, say, answer and `stop` with reply. said: history"
       replaces:
         type: array
         items: {type: string}
@@ -235,7 +250,8 @@ $defs:
     step: 3
     description: >
       From now on he is with it. Right after it come, in this order, what is true at that moment: a `reply` with earlier true, when it has said
-      anything; `work` with began and what it does now, when it is in a turn; `question` with for user, when it asks something.
+      anything; `work` with began and what it does now, when it is in a turn; `question` with for user, when it asks something; `cache`, when
+      the time of its last request is known.
     type: object
     required: [kind, agent]
     properties: {kind: {const: joined}, agent: {type: string}}
@@ -246,7 +262,7 @@ $defs:
     required: [kind, to, agent, code, why]
     properties:
       kind: {const: refused}
-      to: {enum: [join, answer, page]}
+      to: {enum: [join, answer, page, history]}
       agent: {type: string}
       question: {type: string, description: With answer}
       code:
@@ -349,6 +365,65 @@ $defs:
       kind: {const: page_ready}
       agent: {type: string}
       path: {type: string, pattern: "\\.(md|html)$", description: "Full path. Any other ending is not opened, because opening a file can start it"}
+  said:
+    step: 5
+    description: >
+      One thing in the conversation, whole as it stands now. The same number again takes the place of what was sent with it before, as when a
+      reply grows. Numbers rise in the order in which things were said, with gaps or without, and stay the same while he is with the agent.
+      What the note is asked and answered with is no part of it.
+    type: object
+    required: [kind, agent, number, who, text]
+    properties:
+      kind: {const: said}
+      agent: {type: string}
+      number: {type: integer, minimum: 1}
+      who:
+        enum: [user, other, agent, tool]
+        description: >
+          user: his own words. other: a message of somebody else, such as the task from the one who started it. agent: what it said, as
+          Markdown. tool: a call, without its result
+      text:
+        type: string
+        description: >
+          At most 150,000 characters. With tool: the command, or what it was given, short. Credentials that the connector recognizes are
+          masked, because joro-voice keeps the talk in a file. An empty text takes back what was sent with this number
+      name: {type: string, description: "With tool, always: the tool"}
+      spoken: {type: boolean, description: "With user: true when he spoke it. The text is without the mark for that"}
+      at: {type: number, description: "When it was said, in milliseconds since 1970, if known"}
+      state: {enum: [running, cut], description: "With agent. running: more of it comes, and only finished paragraphs are in it. cut: it was ended there"}
+  history_ready:
+    step: 5
+    description: All that was said before has been sent
+    type: object
+    required: [kind, agent]
+    properties: {kind: {const: history_ready}, agent: {type: string}}
+  cache:
+    step: 5
+    description: >
+      When the last request of the joined agent went out, because its prompt cache lives from there. Sent after `joined`, when it is known, and after
+      each request that was answered. Without it joro-voice takes the time from `work` with asked.
+    type: object
+    required: [kind, agent, at]
+    properties:
+      kind: {const: cache}
+      agent: {type: string}
+      at: {type: number, description: Milliseconds since 1970}
+      lifetime: {type: number, minimum: 0, description: "Seconds, if known"}
+  go_home:
+    step: 5
+    description: >
+      He asked the agent he has joined to bring him back, in his own words, and the agent did so with a tool. Sent after the end of that turn, and
+      only when `hello` said that joro-voice can do it. joro-voice then sends `leave`, or it stays when he has said something new meanwhile.
+    type: object
+    required: [kind, agent, report]
+    properties:
+      kind: {const: go_home}
+      agent: {type: string}
+      report:
+        enum: [note, nothing]
+        description: >
+          note: the `leave` asks for a note, as when he goes by himself. nothing: he said that there is nothing to report. Then it asks for none,
+          and the conversation at home hears only that they talked and that there is nothing to report
 
 rules:
   step 2:
@@ -369,6 +444,9 @@ rules:
     - "That turn has no other effect: nothing is told to anybody but in `note`. If he joins the agent again meanwhile, its `work` is told as always, and what it writes for the note is not a `reply`."
     - Questions that come up in the turn of the note are refused by the connector. Writing a note needs no permission.
     - "Whether he keeps the talk to himself is not told to the connector. It is a `leave` without a note, and joro-voice tells home that they talked."
+  step 5:
+    - "The agent may bring him home only in a turn that he began himself, and only while he has joined it. The connector's side checks both; whether he asked for it is up to the agent."
+    - "An agent that is told to bring him home while joro-voice does not know `go_home` tells him to write /talk --switch home."
 
 conversation:
   # One talk from beginning to end. "<" is joro-voice, ">" the connector.
@@ -400,12 +478,33 @@ conversation_with_note:
   - '< {"kind": "leave", "agent": "aa75", "note": true, "id": "2"}'
   - '> {"kind": "note", "agent": "aa75", "id": "2", "text": "He wants the other map.", "changed": ["Map: the other one instead of the first"]}'
 
+conversation_on_the_page:
+  # He reads the talk, and the agent brings him home.
+  - '< {"kind": "join", "agent": "aa75"}'
+  - '> {"kind": "joined", "agent": "aa75"}'
+  - '> {"kind": "cache", "agent": "aa75", "at": 1798689960000, "lifetime": 3600}'
+  - '< {"kind": "history", "agent": "aa75"}'
+  - '> {"kind": "said", "agent": "aa75", "number": 1, "who": "other", "text": "Build the arena.", "at": 1798689900000}'
+  - '> {"kind": "said", "agent": "aa75", "number": 2, "who": "tool", "name": "Bash", "text": "git status"}'
+  - '> {"kind": "said", "agent": "aa75", "number": 3, "who": "agent", "text": "The arena is half built."}'
+  - '> {"kind": "history_ready", "agent": "aa75"}'
+  - '< {"kind": "say", "agent": "aa75", "id": "1", "text": "Bring me back, nothing to report.", "spoken": true, "when": "ask"}'
+  - '> {"kind": "arrived", "agent": "aa75", "id": "1"}'
+  - '> {"kind": "said", "agent": "aa75", "number": 4, "who": "user", "text": "Bring me back, nothing to report.", "spoken": true}'
+  - '> {"kind": "said", "agent": "aa75", "number": 5, "who": "agent", "text": "You are on your way."}'
+  - '> {"kind": "reply", "agent": "aa75", "text": "You are on your way."}'
+  - '> {"kind": "work", "agent": "aa75", "now": "answer"}'
+  - '> {"kind": "go_home", "agent": "aa75", "report": "nothing"}'
+  - '< {"kind": "leave", "agent": "aa75", "note": false}'
+
 # ---- each line is valid as it stands; both sides test against them ----------------------------------------
 examples:
   announcement:
     - '{"protocol": 1, "name": "einherjar", "command": ["C:\\Users\\someone\\.local\\bin\\einherjar.exe", "connector"]}'
   to_connector:
     - '{"kind": "hello", "protocol": 1}'
+    - '{"kind": "hello", "protocol": 1, "can": ["go_home"]}'
+    - '{"kind": "history", "agent": "aa750f2d"}'
     - '{"kind": "stop", "id": "7", "scope": "everything"}'
     - '{"kind": "join", "agent": "aa750f2d"}'
     - '{"kind": "say", "agent": "aa750f2d", "id": "8", "text": "Use the other map.", "spoken": true, "when": "ask"}'
@@ -442,3 +541,10 @@ examples:
     - '{"kind": "note", "agent": "aa750f2d", "id": "11", "text": "He decided to use the other map. Open: the lights.", "changed": ["Map: the other one instead of the first"]}'
     - '{"kind": "note", "agent": "aa750f2d", "id": "12", "text": "He asked how far it is. Nothing was decided.", "changed": []}'
     - '{"kind": "note", "agent": "aa750f2d", "id": "13", "text": null, "changed": null}'
+    - '{"kind": "ready", "protocol": 1, "can": ["stop", "questions", "talk", "note", "page", "said"], "replaces": ["workers"]}'
+    - '{"kind": "refused", "to": "history", "agent": "aa750f2d", "code": "older", "why": "Unreal was started by an older version."}'
+    - '{"kind": "said", "agent": "aa750f2d", "number": 7, "who": "agent", "text": "The first paragraph.", "state": "running", "at": 1798689960000}'
+    - '{"kind": "said", "agent": "aa750f2d", "number": 8, "who": "tool", "name": "Read", "text": "{\"file_path\": \"a.ts\"}"}'
+    - '{"kind": "history_ready", "agent": "aa750f2d"}'
+    - '{"kind": "cache", "agent": "aa750f2d", "at": 1798689960000}'
+    - '{"kind": "go_home", "agent": "aa750f2d", "report": "note"}'

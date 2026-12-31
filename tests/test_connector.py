@@ -108,13 +108,13 @@ def connector():
     started.process.wait(10)
 
 
-def hello(connector: Running) -> dict:
-    connector.tell(check({"kind": "hello", "protocol": 1}))
+def hello(connector: Running, **more) -> dict:
+    connector.tell(check({"kind": "hello", "protocol": 1, **more}))
     ready = connector.next()
     assert ready == {
         "kind": "ready",
         "protocol": 1,
-        "can": ["stop", "questions", "talk", "note", "page"],
+        "can": ["stop", "questions", "talk", "note", "page", "said"],
         "replaces": ["workers"],
     }
     return connector.next()
@@ -262,7 +262,8 @@ def test_every_message_about_an_agent_that_is_not_there_gets_its_answer(connecto
     for line in CONTRACT["examples"]["to_connector"]:
         message = json.loads(line)
         connector.tell(message)
-        answers = {"join": "refused", "answer": "refused", "page": "refused", "say": "returned"}
+        refused = dict.fromkeys(("join", "answer", "page", "history"), "refused")
+        answers = {**refused, "say": "returned"}
         if message["kind"] in answers or message["kind"] == "stop":
             answer = connector.next()
             assert answer["kind"] == answers.get(message["kind"], "stopped"), message

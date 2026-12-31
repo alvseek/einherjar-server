@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal, Mapping
 
+from einherjar_cli.keeper import way_home
 from einherjar_cli.keeper.claude import OPEN_OPTIONS
 from einherjar_cli.keeper.temporary import folder_of
 from einherjar_cli.transport.limits import limit_options
@@ -190,7 +191,7 @@ def open_argv(request: TurnRequest, folder: Path, worker_files: Path) -> list[st
         argv += ["--effort", effort]
     if request.worker is not None:
         return argv + worker_options(request.worker, worker_files)
-    return argv + limit_options(
+    return [*argv, *way_home.OPTIONS] + limit_options(
         folder, may_save=request.kind == "ask", temp=folder_of(request.session_ref)
     )
 

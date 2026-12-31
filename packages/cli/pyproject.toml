@@ -1,6 +1,6 @@
 [project]
 name = "einherjar"
-version = "0.9.0"
+version = "0.10.0"
 description = "Einherjar — the local client: sign in, spawn a session, and record the consult."
 readme = "README.md"
 license = "Apache-2.0"
@@ -12,6 +12,7 @@ requires-python = ">=3.12"
 dependencies = [
     "httpx>=0.28.1",
     "keyring>=25",
+    "markdown-it-py>=4",
     "pillow>=11; sys_platform == 'win32'",
     "pystray>=0.19.5; sys_platform == 'win32'",
 ]

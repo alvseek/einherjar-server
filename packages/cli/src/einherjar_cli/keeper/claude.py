@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
-from einherjar_cli.keeper import gate
+from einherjar_cli.keeper import gate, way_home
 from einherjar_cli.keeper.asking import whole_text
 from einherjar_cli.keeper.job import Tree, start_options
 from einherjar_cli.keeper.repository import SHELL_TOOLS
@@ -142,6 +142,12 @@ class Listener(Protocol):
     def works(self, now: str, name: str | None = None, count: int | None = None) -> None:
         """``asked``, ``thinks``, ``writes``, ``wants``, ``tool`` or ``again``."""
 
+    def answered(self, lifetime: int | None) -> None:
+        """The last request has its answer. Seconds that the prompt cache lives, if known."""
+
+    def wants_home(self, report: str) -> str:
+        """It used the tool that brings the user back. Returns what the tool answers."""
+
     def replied(self, reply: Reply) -> None: ...
     def asked(self, question: Question) -> None: ...
     def withdrawn(self, request_id: str) -> None: ...
@@ -187,7 +193,7 @@ class OpenClaude:
         self._stderr.start()
         if through is not None:
             with suppress(ClaudeClosed):  # Its end is told by itself.
-                self._request(gate.INITIALIZE)
+                self._request({**gate.INITIALIZE, "sdkMcpServers": [way_home.SERVER]})
         threading.Thread(target=self._read, name="claude", daemon=True).start()
 
     # --- to Claude ----------------------------------------------------------------------
@@ -313,6 +319,8 @@ class OpenClaude:
             is_of_subagent = message.get("parent_tool_use_id") is not None
             if not is_of_subagent:
                 self._in_turn = True
+                if usage := (message.get("message") or {}).get("usage"):
+                    self._listener.answered(_cache_lifetime(usage))
             for block in _blocks(message):
                 if block.get("type") == "text" and not is_of_subagent:
                     self._say(block.get("text", ""))
@@ -412,6 +420,13 @@ class OpenClaude:
         if request.get("subtype") == "hook_callback" and self._gate is not None:
             self._take_hook(request_id, request)
             return
+        if (
+            request.get("subtype") == "mcp_message"
+            and request.get("server_name") == way_home.SERVER
+        ):
+            answer = way_home.answer(request.get("message") or {}, self._listener.wants_home)
+            self._decide(request_id, {"mcp_response": answer})
+            return
         if request.get("subtype") != "can_use_tool":
             self._write(
                 {
@@ -475,6 +490,14 @@ class OpenClaude:
                 self._decide(request_id, gate.decision("ask", doubt) if doubt else {})
 
         threading.Thread(target=look, daemon=True).start()
+
+
+def _cache_lifetime(usage: dict) -> int | None:
+    """Told only by a request that wrote something into the cache."""
+    written = usage.get("cache_creation") or {}
+    if written.get("ephemeral_1h_input_tokens"):
+        return 3600
+    return 300 if written.get("ephemeral_5m_input_tokens") else None
 
 
 def _short_name(tool: str, given: dict) -> str:
