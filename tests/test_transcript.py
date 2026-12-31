@@ -76,6 +76,23 @@ def test_what_claude_code_puts_there_itself_was_not_said() -> None:
     ) == [("other", "Look."), ("other", "/compact now"), ("agent", "Compacted")]
 
 
+def test_an_odd_row_is_left_out_and_the_next_one_is_read() -> None:
+    odd = [
+        row("user", "x", at=5),
+        row("assistant", [{"type": "text"}]),
+        row("assistant", [{"type": "text", "text": 7}]),
+        row("assistant", [{"type": "tool_use"}]),
+        row("user", 5),
+        json.dumps({"type": "user", "message": "x"}),
+        json.dumps({"subtype": "compact_boundary", "timestamp": 5}),
+    ]
+    first, last = (
+        row("user", "One", "2026-12-31T04:00:01Z"),
+        row("user", "Two", "2026-12-31T04:00:02Z"),
+    )
+    assert take(first, *odd, last) == [("other", "One"), ("other", "Two")]
+
+
 def test_what_a_trim_writes_again_was_said_once() -> None:
     first = [
         row("user", "One", "2026-12-31T04:00:01Z"),
@@ -110,6 +127,13 @@ def test_what_a_trim_writes_again_was_said_once() -> None:
         ({"command": "psql postgres://me:pw@host/db"}, "psql postgres://me:[hidden]@host/db"),
         ({"command": f"echo sk-{'a1' * 12}"}, "echo [hidden]"),
         ({"content": "export X=ghp_abcdefghijklmnopqrst"}, '{"content": "export X=[hidden]"}'),
+        ({"command": "curl -u me:pw https://x"}, "curl -u me:[hidden] https://x"),
+        ({"command": 'curl --user "me:p w" x'}, 'curl --user "me:[hidden]" x'),
+        ({"command": "curl -sume:pw x"}, "curl -sume:[hidden] x"),
+        ({"script": "curl -u 'me:pw' x"}, '{"script": "curl -u \'me:[hidden]\' x"}'),
+        ({"command": "sshpass -p pw ssh me@x"}, "sshpass -p [hidden] ssh me@x"),
+        ({"command": "mysql -u me -ppw db"}, "mysql -u me -p[hidden] db"),
+        ({"command": "git push -u origin main:next"}, "git push -u origin main:next"),
         ({"command": "git log --oneline"}, "git log --oneline"),
         (None, "{}"),
     ],

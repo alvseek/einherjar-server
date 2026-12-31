@@ -226,7 +226,7 @@ scripts = {}
 
 def play(steps):
     """[["say", text], ["ask", command], ["tool", name], ["hang"], ["end", text],
-    ["call", tool, input], ["asks to go", report], ["cached", seconds]]"""
+    ["call", tool, input], ["asks to go", report, agent], ["cached", seconds]]"""
     say(type="system", subtype="status", status="requesting")
     for what, *more in steps:
         if what == "say":
@@ -235,6 +235,13 @@ def play(steps):
             say(type="assistant", message={"content": [{"type": "text", "text": more[0]}]})
             keep("assistant", [{"type": "text", "text": more[0]}])
         elif what == "asks to go":
+            if len(more) > 1:  # A subagent does.
+                name = f"mcp__voice__{BACK}"
+                said = call_hook("PreToolUse", name, {"report": more[0]}, agent_id=more[1])
+                said = (said or {}).get("hookSpecificOutput", {})
+                if said.get("permissionDecision") == "deny":
+                    came_back.append(said["permissionDecisionReason"])
+                    continue
             given = {"name": BACK, "arguments": {"report": more[0]}}
             came_back.append(use_voice("tools/call", given))
         elif what == "cached":

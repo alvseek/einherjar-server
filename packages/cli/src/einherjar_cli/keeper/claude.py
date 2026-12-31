@@ -478,6 +478,9 @@ class OpenClaude:
             )
             self._listener.asked(question)
             return
+        if agent and tool == way_home.TOOL:
+            self._decide(request_id, gate.decision("deny", way_home.OF_HELPER))
+            return
         answer = self._gate.take(agent, tool, given)
         if answer is not None or tool not in SHELL_TOOLS:
             self._decide(request_id, answer or {})

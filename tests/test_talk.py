@@ -715,6 +715,7 @@ BYE = "You are on your way."
 WAY = {
     BRING: [["asks to go", "nothing"], ["cached", 3600], ["say", BYE], ["end", BYE]],
     "back": [["asks to go", "note"], ["end", "Bye."]],
+    "back, helper": [["asks to go", "note", "a1"], ["end", "Bye."]],
     "back, no": [["asks to go", "note"], ["hang"]],
     "build": [["cached", 300], ["say", "The arena is half built."], ["end", "Half."]],
 }
@@ -816,3 +817,45 @@ async def test_a_voice_that_does_not_know_the_way_gets_no_word_of_it(
     offered, answers = json.loads(shell.reply)[1:]
     assert [each["name"] for each in offered["tools"]] == ["bring_user_back"]
     assert answers[0]["isError"] and "/talk --switch home" in answers[0]["content"][0]["text"]
+
+
+async def test_a_late_way_home_is_not_that_of_the_next_talk(kept: Talking) -> None:
+    kept.join()
+    kept.tell("history")
+    await off(kept.until, "history_ready")
+    kept.say("back")  # Its last word does not come into the file, so the connector looks for it.
+    await off(kept.until, "work", now="answer")
+    kept.tell("leave", id="9", note=False)
+    kept.tell("join")
+    await off(kept.until, "joined")
+    assert not [each for each in await off(kept.rest, 1.5) if each["kind"] == "go_home"]
+
+
+async def test_a_long_session_is_not_mixed_into_the_next_talk(
+    kept: Talking, claude_home: Path
+) -> None:
+    file = claude_home.parent / "kept" / f"{kept.ref}.jsonl"
+    row = {"type": "assistant", "message": {"content": [{"type": "text", "text": "x" * 300}]}}
+    with file.open("a", encoding="utf-8") as more:
+        more.write(f"{json.dumps(row)}\n" * 8000)
+    kept.join()
+    kept.tell("history")
+    await off(kept.until, "said")
+    kept.tell("leave", id="9", note=False)
+    kept.tell("join")
+    await off(kept.until, "joined")
+    kept.tell("history")
+    numbers = []
+    while (message := await off(kept.next))["kind"] != "history_ready":
+        numbers += [message["number"]] if message["kind"] == "said" else []
+    assert numbers[0] == 1 and len(numbers) > 8000
+    assert numbers == sorted(set(numbers))
+
+
+async def test_a_helper_of_the_worker_brings_nobody_home(kept: Talking, shell: Shell) -> None:
+    kept.join()
+    kept.say("back, helper")
+    assert not [each for each in await off(kept.rest) if each["kind"] == "go_home"]
+    kept.tell("leave", id="9", note=False)
+    await shell.ask(kept.ref, "tools")
+    assert "its helper" in json.loads(shell.reply)[2][-1]

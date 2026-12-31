@@ -46,6 +46,7 @@ ON_THE_WAY = (
     "They go back when this reply has ended. End it now with one short sentence, without a summary."
 )
 NOT_ASKED = "Nothing was done: the user did not begin this turn, or is not with you now."
+OF_HELPER = "Nothing was done: the user spoke to the agent and not to you, its helper."
 NOT_KNOWN = (
     "Nothing was done: this version of the user's voice program cannot do it. Tell them to say "
     '"back home" or to write /talk --switch home.'

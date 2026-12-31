@@ -30,6 +30,13 @@ _ARGUMENTS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 _COMMAND_SAYS = re.compile(r"\s*<local-command-stdout>(.*?)</local-command-stdout>", re.DOTALL)
 _REMINDER = re.compile(r"<system-reminder>.*?</system-reminder>", re.DOTALL)
 
+
+def _user_only(found: re.Match) -> str:
+    """curl's name:password without the password."""
+    quote = '"' if found[2] else "'" if found[3] else ""
+    return f"{found[1]}{quote}{found[2] or found[3] or found[4]}{_HIDDEN}"
+
+
 #: A value with such a name is never shown. As in Joro's voice.
 _NAMES = (
     r"passw|passphrase|secret|token|api[-_ ]?key|private[-_ ]?key|credential|authorization|cookie"
@@ -47,6 +54,17 @@ _IN_TEXT = (
     ),
     (re.compile(rf"(--?[\w-]*(?:{_NAMES})[\w-]*\s+){_VALUE}", re.I), rf"\1{_HIDDEN}"),
     (re.compile(r"\b(Bearer|Basic)\s+[\w.~+/=-]{8,}", re.I), rf"\1 {_HIDDEN}"),
+    # What a few programs take without a name for it.
+    (
+        re.compile(
+            r"(\bcurl\b[^\n|;&]*?\s(?:-[a-z]*?u|--(?:proxy-)?user)(?:=|\s*))"
+            r"""(?:"([^":]+:)[^"]*|'([^':]+:)[^']*|([^\s:"']+:)[^\s"']+)""",
+            re.I,
+        ),
+        _user_only,
+    ),
+    (re.compile(rf"(\bsshpass\s+-p\s*){_VALUE}"), rf"\1{_HIDDEN}"),
+    (re.compile(rf"(\b(?:mysql\w*|mariadb)\b[^\n|;&]*?\s-p){_VALUE}"), rf"\1{_HIDDEN}"),
     (re.compile(r"(\w+://[^\s:/@]*:)[^\s@/]+@"), rf"\1{_HIDDEN}@"),
     (
         re.compile(
@@ -126,13 +144,13 @@ class Rows:
 
     def take(self, line: str) -> list[Said]:
         try:
-            row = json.loads(line)
-        except ValueError:
+            return self._take(json.loads(line))
+        except Exception:  # noqa: BLE001 - the file is Claude Code's: an odd row costs only itself
             return []
-        if not isinstance(row, dict):
-            return []
+
+    def _take(self, row: dict) -> list[Said]:
         time = row.get("timestamp") or ""
-        if row.get("subtype") == "compact_boundary" and self._number:
+        if row.get("subtype") == "compact_boundary" and self._number and isinstance(time, str):
             self._again_until = time
         kind = row.get("type")
         if kind not in ("user", "assistant") or time and time <= self._again_until:

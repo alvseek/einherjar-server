@@ -124,6 +124,8 @@ class _Joined:
     reader: threading.Thread | None = None
     #: Since they read it: its session, and the last thing that it said there and to voice.
     session: Transcript | None = None
+    #: They asked for all of it, once more or for the first time.
+    begins: bool = False
     is_read_by: threading.Thread | None = None
     reading: threading.Lock = field(default_factory=threading.Lock)
     last_number: int = 0
@@ -428,8 +430,7 @@ class Connector:
             named = {"to": "history", "agent": message["agent"], "code": "closed", "why": why}
             self._say({"kind": "refused", **named})
             return
-        with joined.reading:
-            joined.session, joined.last_number = None, 0
+        joined.begins = True
         # Beside the talk: a long session takes a moment.
         if joined.is_read_by is None:
             joined.is_read_by = self._start(self._follow, joined)
@@ -445,7 +446,9 @@ class Connector:
         worker = next((each for each in workers if each.keeper == joined.keeper), None)
         if worker is None:
             return
-        is_first = joined.session is None
+        is_first, joined.begins = joined.begins, False
+        if is_first:
+            joined.last_number = 0
         if is_first or joined.session.ref != worker.session_ref:
             # A new session goes on with the numbers of the one before.
             home = _home(worker)
@@ -458,16 +461,26 @@ class Connector:
         for said in new:
             if said.who == AGENT:
                 joined.last_read = said.text
-            self._say({"kind": "said", "agent": joined.id, **_as_agreed(said)})
+            if not self._say_of(joined, {"kind": "said", **_as_agreed(said)}):
+                return
         if is_first:
-            self._say({"kind": "history_ready", "agent": joined.id})
+            self._say_of(joined, {"kind": "history_ready"})
+
+    def _say_of(self, joined: _Joined, message: dict) -> bool:
+        """Only while they are in this talk: the next one with the same agent has the same id."""
+        with self._changing:
+            if self._with is joined:
+                self._say({**message, "agent": joined.id})
+            return self._with is joined
 
     def _read_last_words(self, joined: _Joined) -> None:
         """Before they go: afterwards the page gets nothing more."""
         deadline = time.monotonic() + _LAST_WORDS_SECONDS
-        while joined.is_read_by is not None and time.monotonic() < deadline:
+        while (
+            self._with is joined and joined.is_read_by is not None and time.monotonic() < deadline
+        ):
             with joined.reading:
-                if joined.session is not None:
+                if joined.begins or joined.session is not None:
                     self._read_on(joined)
                 if joined.last_read == joined.last_reply:
                     return
@@ -490,6 +503,8 @@ class Connector:
         kind = message.get("kind")
         if kind == "left":
             self._end(joined, message["why"])
+        elif kind == "go_home" and self._with is not joined:
+            return  # They have left it since, and perhaps come back.
         elif kind == "question":
             self._pass_question(joined, message["question"])
         elif kind == "stopped":
