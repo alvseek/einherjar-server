@@ -129,6 +129,7 @@ class Keeper(WithUser):
         self._outcomes: list[dict] = []
         #: Whose each outcome is.
         self._owners: list[str] = []
+        #: How many wait for an outcome of the caller. Whoever interrupts waits for any end.
         self._waiting = 0
         self._undelivered: dict | None = None
         #: Every open question, in the order they came.
@@ -237,11 +238,13 @@ class Keeper(WithUser):
                     self._claude.deny(question, reason)
                 self._show_first()
 
-            if self._owner == USER:
+            if self._owner != CALLER:
+                # What runs now has no reply for the caller, so waiting for one would never end.
                 decide()
                 if self._shown is not None:
                     return self._asked_answer(self._shown)
-                text = "answered. The user began this turn, so its reply is not for you"
+                doing = "began this turn" if self._owner == USER else "gets a note of a talk now"
+                text = f"answered. The user {doing}, so its reply is not for you"
                 return {"event": "answered", "text": text}
             # With another question in line, that is the outcome, and it is there at once.
             return self._await(decide, of=CALLER)
@@ -282,7 +285,11 @@ class Keeper(WithUser):
             if self._talk is not None:
                 # Whoever stops it wants it to rest.
                 self._give_back(self._talk, "The agent was stopped before it got these words.")
-            return self._interrupt()
+            outcome = self._interrupt()
+            if outcome["event"] == "reply":
+                # It was faster. Whoever stops it did not begin it, and gets none of its words.
+                return {"event": "idle", "text": "this worker had just finished"}
+            return outcome
 
     def _on_with_user(self, request: dict) -> dict:
         with self._changed:
@@ -355,13 +362,13 @@ class Keeper(WithUser):
                     return outcome
             return None
 
-        self._waiting += 1
+        self._waiting += of == CALLER
         try:
             act()
             while (outcome := self._changed.wait_for(found, again_after)) is None:
                 act()
         finally:
-            self._waiting -= 1
+            self._waiting -= of == CALLER
         return outcome
 
     def _interrupt(self) -> dict:

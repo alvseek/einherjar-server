@@ -15,13 +15,14 @@ from pathlib import Path
 
 import pytest
 from test_connector import CONTRACT, Running, check, connector, hello  # noqa: F401
-from test_keeper import Clock, keep, turn, until  # noqa: F401 - keep: a fixture
+from test_keeper import Clock, Later, do, keep, turn, until  # noqa: F401 - keep: a fixture
 from test_open_claude import REF
 from test_refs import opened
 from test_worker_commands import Shell, shell, working  # noqa: F401
 
 from einherjar_cli.keeper import link, records
 from einherjar_cli.keeper import talk as talk_module
+from einherjar_cli.keeper.claude import Question, Reply
 from einherjar_cli.keeper.connector import _MOST
 from einherjar_cli.keeper.service import CLOSE_AFTER
 from einherjar_cli.keeper.talk import CALLER_SPEAKS, USER_SPEAKS, read_note
@@ -584,6 +585,68 @@ def test_a_note_that_takes_too_long_is_given_up(keep, monkeypatch) -> None:
     assert kinds.count("note") == 1 and kinds[-2:] == ["note", "end"]
     assert keeper.worker.unsaved == unsaved
     assert turn(keeper, "hello")["text"] == "HELLO"
+
+
+@pytest.fixture
+def held(keep):
+    """A keeper with the user, who is there already."""
+    keeper, line = keep(), Held()
+    scripts = {**SCRIPTS, "note": [["hang"]], "secret": [["say", "SECRET"], ["hang"]]}
+    turn(keeper, f"learn {json.dumps(scripts)}")
+    talk = threading.Thread(target=keeper.talk, args=(line,), daemon=True)
+    talk.start()
+    until(lambda: line.said and keeper.worker.is_joined)
+    yield keeper, line
+    line.heard.put(None)
+
+
+@pytest.mark.parametrize("whose", ["caller", "user"])
+def test_an_answer_while_the_note_is_written_never_waits_for_nobody(held, whose) -> None:
+    keeper, line = held
+    if whose == "user":
+        line.heard.put({"kind": "say", "id": "1", "text": "quick"})
+        until(lambda: line.said[-1] == {"kind": "work", "now": "answer"})
+    line.heard.put({"kind": "leave", "note": True, "id": "n1"})
+    until(lambda: keeper._owner == "note")
+    # A subagent that works in the background since before the note.
+    background = Question("r1", "Read", {"file_path": "/x/1"}, "", is_of_subagent=True)
+    keeper.asked(background)
+    asked = do(keeper, "wait")
+    assert (asked["event"], asked["id"]) == ("question", background.id)
+    answer = Later(keeper, "answer", question=background.id, allow=True).result()
+    assert answer["event"] == "answered"
+    assert keeper.worker.state == "working"
+    # Nor does waiting hang once the note is there.
+    wait = Later(keeper, "wait")
+    do(keeper, "stop")
+    assert wait.result()["event"] == "idle"
+
+
+def finish_instead(keeper, text: str) -> None:
+    """The turn ends by itself at the moment somebody stops it."""
+    keeper._claude.interrupt = lambda: keeper.replied(Reply(text, REF))
+
+
+def test_whoever_stops_it_never_gets_what_was_said_to_the_user(held) -> None:
+    keeper, line = held
+    line.heard.put({"kind": "say", "id": "1", "text": "secret"})
+    until(lambda: {"kind": "reply", "text": "SECRET"} in line.said)
+    finish_instead(keeper, "SECRET")
+    answer, nobody_took_it = keeper.handle({"do": "stop"})
+    nobody_took_it()
+    assert (answer["event"], "SECRET" in json.dumps(answer)) == ("idle", False)
+    line.heard.put({"kind": "leave", "note": False})
+    until(lambda: not keeper.worker.is_joined)
+    assert do(keeper, "wait")["event"] == "idle"
+
+
+def test_a_stop_does_not_swallow_what_the_agent_is_owed(keep) -> None:
+    keeper = keep()
+    turn(keeper, "hello")
+    keeper.busy()  # It goes on by itself, and nobody waits.
+    finish_instead(keeper, "The build is done.")
+    assert do(keeper, "stop")["event"] == "idle"
+    assert do(keeper, "wait")["text"] == "The build is done."
 
 
 @pytest.mark.parametrize(
