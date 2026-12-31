@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 import re
 import shutil
-import stat
 import time
 from collections.abc import Iterable
 from contextlib import suppress
@@ -38,41 +37,60 @@ def environment(folder: Path) -> dict[str, str]:
     return dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(folder))
 
 
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or path.is_junction()
+
+
 def make(folder: str) -> None:
-    Path(folder).mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = Path(folder)
+    if _is_link(path):
+        path.unlink()  # What it leads to is not the worker's own.
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def clean(claude_home: Path, now: float) -> None:
+def clean(now: float) -> None:
     """Remove the folders of sessions that nobody can continue any more.
 
-    That is so when Claude Code has deleted the conversation. The 30 days on top protect a folder
-    whose conversation has not begun yet, or is kept in another place.
+    That is so when Claude Code has deleted the conversation, in the home where it kept it. Without
+    a record of that home, or without the home itself, nobody can tell, and the folder stays. The 30
+    days on top protect a folder whose conversation has not begun yet.
     """
-    if not (claude_home / "projects").is_dir() or not _base().is_dir():
+    if not _base().is_dir():
         return
     in_use = {folder_of(worker.session_ref).name for worker in records.open_workers()}
     for folder in _base().iterdir():
         if not _FOLDER.fullmatch(folder.name) or folder.name in in_use:
             continue
-        if now - _last_used(folder) < _KEEP_SECONDS:
+        paths = records.known_dir().glob(f"{folder.name}*.json")
+        known = [records.read_known(path.stem) for path in paths]
+        if not known or not all(each and _is_gone(folder.name, each.claude_home) for each in known):
             continue
-        if not any(claude_home.glob(f"projects/*/{folder.name}*.jsonl")):
+        last_used = max(folder.lstat().st_mtime, *(each.last_work for each in known))
+        if now - last_used >= _KEEP_SECONDS:
             _remove(folder)
 
 
-def _last_used(folder: Path) -> float:
-    paths = records.known_dir().glob(f"{folder.name}*.json")
-    known = [worker for path in paths if (worker := records.read_known(path.stem))]
-    return max([folder.lstat().st_mtime, *(worker.last_work for worker in known)])
+def _is_gone(name: str, claude_home: str) -> bool:
+    """Whether Claude Code has deleted the conversation."""
+    projects = Path(claude_home) / "projects"
+    return bool(claude_home) and projects.is_dir() and not any(projects.glob(f"*/{name}*.jsonl"))
 
 
 def _remove(folder: Path) -> None:
-    """What a link in it leads to is not touched. What is in use stays for the next time."""
+    """Nothing behind a link is touched, not even its rights. What is in use stays for next time."""
+    if _is_link(folder):
+        with suppress(OSError):
+            folder.unlink()
+        return
 
     def make_writable(function, path, _) -> None:
+        # What is removed needs no rights of its own on Linux, but the folder that holds it does.
         with suppress(OSError):
-            os.chmod(path, stat.S_IWRITE)
-            function(path)
+            for each in (Path(path).parent, Path(path)):
+                if each != folder.parent and not _is_link(each):
+                    each.chmod(0o700)
+            if function in (os.unlink, os.rmdir):
+                function(path)
 
     shutil.rmtree(folder, onexc=make_writable)
 
@@ -84,7 +102,7 @@ def sizes(refs: Iterable[str], seconds: float = 1) -> dict[str, int]:
     for ref in refs:
         if time.monotonic() > deadline:
             break
-        if folder_of(ref).is_dir():
+        if folder_of(ref).is_dir() and not _is_link(folder_of(ref)):
             found[ref] = _size(folder_of(ref), deadline)
     return found
 

@@ -73,8 +73,7 @@ def main(keeper_id: str, folder: str) -> None:
     threading.Thread(target=server.serve, daemon=True).start()
     if not opened.wait(_OPEN_SECONDS):
         return
-    claude_home = keeper.claude_home
-    threading.Thread(target=temporary.clean, args=(claude_home, time.time()), daemon=True).start()
+    threading.Thread(target=temporary.clean, args=(time.time(),), daemon=True).start()
     icon = "shared" if keeper.worker.kind == "shared" else "workers"
     run_clock(keeper, lambda: show_icon(icon))
     server.finish()

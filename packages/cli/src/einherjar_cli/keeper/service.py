@@ -680,6 +680,7 @@ class Keeper(WithUser):
                     opened=worker.opened,
                     unwrapped=worker.unwrapped,
                     left=worker.left,
+                    claude_home=str(self.claude_home),
                     user_spoke=worker.user_spoke,
                 )
             )

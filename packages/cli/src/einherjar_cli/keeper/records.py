@@ -97,6 +97,8 @@ class KnownWorker:
     agent: str | None = None
     platform: str = "claude"
     user_spoke: bool = False
+    #: Where Claude Code keeps this conversation. Empty: an older client did not write it down.
+    claude_home: str = ""
 
 
 def open_dir() -> Path:
