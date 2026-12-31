@@ -327,7 +327,8 @@ def test_a_yes_for_another_folder_leaves_no_settings_behind(tmp_path) -> None:
     claude, heard = start(here, "--tools", "Read,Write", "--permission-mode", "acceptEdits")
     try:
         claude.send(
-            f"Write the text one to {there / 'one.txt'} with the Write tool, then reply OK."
+            f"Create the file {there / 'one.txt'} with the Write tool. Its whole content is the "
+            "single word: one. Then reply OK."
         )
         question = heard.next()
         assert isinstance(question, Question)

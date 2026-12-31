@@ -1,3 +1,3 @@
 """Einherjar - the fleet layer's server."""
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"
