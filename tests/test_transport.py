@@ -51,12 +51,28 @@ def test_the_limits_of_an_ordinary_worker(kind: str, may_save: bool, tmp_path: P
     limits = argv[argv.index("--permission-mode") :]
     assert limits[:2] == ["--permission-mode", "auto"]
     rules = json.loads(limits[limits.index("--settings") + 1])["permissions"]["ask"]
-    for rule in ("Bash(git push *)", "PowerShell(git push *)", "Bash(git * push *)", "Bash(rm *)"):
+    for rule in ("Bash(git push *)", "PowerShell(git push *)", "Bash(git * push *)"):
         assert rule in rules
     allowed = limits[limits.index("--allowedTools") + 1].split(",")
     assert "mcp__munnin__awaken" in allowed
     assert ("mcp__munnin__create_episode" in allowed) == may_save
     assert not [tool for tool in allowed if "delete" in tool or "archive" in tool]
+
+
+def test_what_only_the_starter_allows_is_said_in_words_and_not_by_rules_for_deleting(
+    tmp_path: Path,
+) -> None:
+    argv = open_argv(TurnRequest("claude", "new", UUID, "hello"), tmp_path, tmp_path)
+    settings = json.loads(argv[argv.index("--settings") + 1])
+    rules = settings["permissions"]["ask"]
+    # With a rule for `rm`, Claude Code asks for any command that it cannot take apart.
+    assert "Bash(git push *)" in rules
+    assert not [rule for rule in rules if rule.startswith(("Bash(rm", "PowerShell(Remove"))]
+    usual, words = settings["autoMode"]["soft_deny"]
+    assert usual == "$defaults"
+    (own,) = settings["permissions"]["additionalDirectories"]
+    for each in ("git push", "database", "einherjar stop", "~/.claude", "costs money", own):
+        assert each in words
 
 
 def test_a_project_can_have_its_own_list(tmp_path: Path) -> None:

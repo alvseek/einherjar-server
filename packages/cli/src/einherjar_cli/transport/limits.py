@@ -1,10 +1,15 @@
 """What an ordinary Claude Code worker may do without asking.
 
 Files are free within its folder; another folder is asked for. Claude judges other steps itself (its
-``auto`` mode), and the commands named here always ask, because they reach other people or cannot be
-undone. The list catches the usual way to write a command, not
-every way, so the worker is told the same in words. What has to be safe for certain must be out of a
-worker's reach altogether.
+``auto`` mode), and is told here in words what only the starter may allow. What it refuses becomes a
+question to the starter, see ``keeper/gate.py``. A few commands ask without that judgement, because
+they reach other people.
+
+A list asks for every command that Claude Code cannot take apart, whatever is in it, as soon as one
+of its rules could fit. So it holds nothing that harmless commands do all day, such as ``rm``.
+
+This is a strong net and no wall: what has to be safe for certain must be out of a worker's reach
+altogether.
 """
 
 from __future__ import annotations
@@ -42,20 +47,25 @@ ASK_FIRST = (
     "gcloud *",
     "ssh *",
     "scp *",
-    # delete, or throw work away
-    "rm *",
-    "rmdir *",
-    "del *",
-    "Remove-Item *",
-    "git reset --hard*",
-    "git clean *",
-    "git branch -D *",
     # databases
     "psql *",
     "mysql *",
     "sqlcmd *",
     "dropdb *",
     "dotnet ef database *",
+)
+
+#: For Claude Code's own judgement, beside its usual rules. Tried with made-up targets on
+#: 2026-12-31: without it, stopping all workers ran without a question.
+_TO_STARTER = (
+    "Goes To The Starter: git push, publishing, deploying, any deletion outside the working "
+    "directory and {temp}, changing a database other than one that this session made for a test, "
+    "stopping, closing or killing workers or programs that this session did not start (such as "
+    "`einherjar stop` and `einherjar close-worker`), changing or deleting data of other people, "
+    "changing Claude's own settings and files (`~/.claude`), installing, updating or removing "
+    "programs of this PC, sending any file or data out of this PC, and anything that costs money. "
+    "Also when it happens inside a script file, or is hidden in a variable or an encoded text. "
+    "Only the starter can allow it, and a general task does not."
 )
 
 INSTRUCTION = (
@@ -65,17 +75,13 @@ INSTRUCTION = (
     "something is refused, do not look for another way to do it; go on without it and say so."
 )
 
-#: Of 145 questions that workers had asked, about half were for a long command with a variable or a
-#: script in it, which Claude Code cannot check (2026-12-30).
 _OWN_FOLDER = (
     " What you are asked to write belongs in your working folder, and a file name without a path "
     "means a file there. Only for helper files that nobody asked for, such as scratch scripts, "
     "logs and screenshots, use {temp} and not /tmp: TEMP and TMP point there, and you may read, "
-    "write and edit in it without a question. Do not clean it up; it is removed for you. A command "
-    "that cannot be checked before it runs always asks. So keep commands short, with full paths "
-    "instead of variables, and write a longer script into a file in that folder with the Write "
-    "tool and run the file. Never put into a script what has to be asked for; run that as a "
-    "command of its own."
+    "write and edit in it without a question. Do not clean it up; it is removed for you. Never "
+    "put into a script what has to be asked for; run that as a command of its own, with full paths "
+    "instead of variables, so that whoever is asked sees what it does."
 )
 
 #: What awakening as an agent takes. It only reads.
@@ -156,11 +162,15 @@ def limit_options(folder: Path, *, may_save: bool, temp: Path) -> list[str]:
         f"{tool}({command})" for command in ask_first(folder) for tool in ("Bash", "PowerShell")
     ]
     rules += FILE_TOOLS
+    settings = {
+        "permissions": {"ask": rules, "additionalDirectories": [str(temp)]},
+        "autoMode": {"soft_deny": ["$defaults", _TO_STARTER.format(temp=temp)]},
+    }
     options = [
         "--permission-mode",
         "auto",
         "--settings",
-        json.dumps({"permissions": {"ask": rules, "additionalDirectories": [str(temp)]}}),
+        json.dumps(settings),
         "--append-system-prompt",
         INSTRUCTION + _OWN_FOLDER.format(temp=temp),
     ]
