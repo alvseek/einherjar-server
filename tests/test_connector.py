@@ -332,3 +332,25 @@ async def test_without_the_program_nothing_is_announced(folder: Path, monkeypatc
     with pytest.raises(RuntimeError, match="not found"):
         voice.announce()
     assert not list(folder.iterdir())
+
+
+async def test_the_one_who_gave_all_the_tasks_is_told_and_nobody_when_there_were_two(
+    connector: Running,
+    shell: Shell,  # noqa: F811 - a fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def told(here: dict) -> str | None:
+        return here["agents"][0].get("caller")
+
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+    ref = await shell.spawn("one")
+    await shell.ask(ref, "two")
+    assert told(hello(connector)) == "session-one"
+    assert records.read_known(ref).caller == "session-one"
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-two")
+    await shell.ask(ref, "three")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "session-one")
+    await shell.ask(ref, "four")
+    assert records.find_open(ref).caller == records.read_known(ref).caller == ""
+    while told(await asyncio.to_thread(connector.next_of, "here")) is not None:
+        pass

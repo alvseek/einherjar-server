@@ -66,6 +66,11 @@ $defs:
       platform: {type: string, pattern: "^[a-z][a-z0-9-]*$", description: "claude, later opencode. The word he uses in /talk --switch"}
       task: {type: string, description: One line}
       state: {enum: [working, waiting, asking, closing]}
+      caller:
+        type: string
+        description: >
+          Since step 5. The session of the agent that gave it its tasks, as the product names it. joro-voice compares it with that of the
+          conversation at home, to name who is the other on its page. Only when all its tasks came from that one, otherwise absent
 
   open_question:
     type: object

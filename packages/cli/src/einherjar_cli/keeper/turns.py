@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 import time
@@ -60,6 +61,8 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         is_limited=request.worker is not None,
         temp=temp,
         user_spoke=known.user_spoke if known else False,
+        # A session that an older client opened had tasks of nobody knows whom.
+        caller=known.caller if known else None if request.mode == "new" else "",
         checks_scripts=script_check_is_on(),
     )
 
@@ -72,6 +75,8 @@ def _message(request: TurnRequest) -> dict:
         "prompt": request.prompt,
         "task": request.task,
         "interrupt": request.interrupt,
+        # Claude Code names the session in which this command runs.
+        "caller": os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
     }
 
 

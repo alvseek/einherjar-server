@@ -65,6 +65,9 @@ class OpenWorker:
     is_joined: bool = False
     #: The last words it got were the user's own.
     user_spoke: bool = False
+    #: The session of the one agent that gave it all its tasks. Empty: more than one did, or it is
+    #: not known. ``None``: it had no task yet.
+    caller: str | None = ""
 
     def silent_minutes(self, now: float) -> int | None:
         """For how long nothing was seen of it. ``None``: it does not work, or it is not known."""
@@ -97,6 +100,9 @@ class KnownWorker:
     agent: str | None = None
     platform: str = "claude"
     user_spoke: bool = False
+    #: The session of the one agent that gave it all its tasks. Empty: more than one did, or it is
+    #: not known. ``None``: it had no task yet.
+    caller: str | None = ""
     #: Where Claude Code keeps this conversation. Empty: an older client did not write it down.
     claude_home: str = ""
 

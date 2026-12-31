@@ -59,6 +59,8 @@ def _agent(worker: OpenWorker, ref: str) -> dict:
     agent = {"id": ref, "platform": worker.platform, "task": task}
     if worker.agent:
         agent["name"] = _one_line(worker.agent, _SHORT)
+    if worker.caller:
+        agent["caller"] = worker.caller
     return {**agent, "state": worker.state}
 
 

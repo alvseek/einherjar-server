@@ -98,6 +98,8 @@ class Start:
     temp: str = ""
     #: The last words it got were the user's own.
     user_spoke: bool = False
+    #: As in ``OpenWorker``.
+    caller: str | None = None
     #: A cheap model looks at a script file before a command runs it.
     checks_scripts: bool = True
 
@@ -161,6 +163,7 @@ class Keeper(WithUser):
             unsaved=start.unsaved,
             unwrapped=start.unwrapped,
             user_spoke=start.user_spoke,
+            caller=start.caller,
             opened=start.opened or now(),
             last_work=now(),
         )
@@ -215,6 +218,10 @@ class Keeper(WithUser):
                 if not request.get("interrupt"):
                     return self._busy()
                 self._interrupt()
+            caller = request.get("caller") or ""
+            if self.worker.caller not in (None, caller):
+                caller = ""
+            self._set(caller=caller)
             earlier, self._undelivered = self._undelivered, None
             prompt = self._of_caller(request["prompt"])
             answer = self._work(prompt, request.get("task") or self.worker.task)
@@ -237,7 +244,7 @@ class Keeper(WithUser):
             answer = self._await(lambda: self._claude.send("/clear"), of=CALLER)
             if answer["event"] == "reply" and self.worker.session_ref == before:
                 return {"event": "refused", "text": "Claude did not start a new session"}
-            self._set(task="", user_spoke=False)
+            self._set(task="", user_spoke=False, caller=None)
             return answer
 
     def _on_answer(self, request: dict) -> dict:
@@ -725,6 +732,7 @@ class Keeper(WithUser):
                     left=worker.left,
                     claude_home=str(self.claude_home),
                     user_spoke=worker.user_spoke,
+                    caller=worker.caller,
                 )
             )
             self._written = worker
