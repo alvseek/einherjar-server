@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from einherjar_cli.keeper import gate
 from einherjar_cli.keeper.asking import whole_text
 from einherjar_cli.keeper.job import Tree, start_options
 
@@ -43,6 +44,8 @@ OPEN_OPTIONS = (
 #: itself to work outside its folder. The keeper lets the routine ones pass at once.
 FILE_TOOLS = ("Read", "Edit", "Write", "NotebookEdit", "Glob", "Grep")
 
+#: Reasons to ask that are a doubt about this one call: a look at it, or Claude Code's judgement.
+_DOUBTS = ("hook", "classifier")
 _COMMAND_SAYS = "<local-command-stdout>"
 
 #: What a tool call is about, by the names that its input can give it.
@@ -83,6 +86,10 @@ class Question:
     is_routine: bool = False
     #: A subagent asks. In the background it can go on asking after Claude's own turn has ended.
     is_of_subagent: bool = False
+    #: That subagent. Empty: Claude itself.
+    agent: str = ""
+    #: Claude Code has refused this already. A yes lets the worker try exactly this again, once.
+    is_refused: bool = False
     #: What a person names to answer this question and no other one.
     id: str = field(default_factory=lambda: secrets.token_hex(3))
 
@@ -148,8 +155,12 @@ class OpenClaude:
         listener: Listener,
         popen: Callable[..., subprocess.Popen] = subprocess.Popen,
         tree: Callable[[subprocess.Popen], Tree] = Tree,
+        through: gate.Gate | None = None,
     ) -> None:
+        """Without ``through``, what Claude Code refuses stays refused and nobody is asked."""
         self._listener = listener
+        self._gate = through
+        self._interrupts: set[str] = set()
         self._writing = threading.Lock()
         self._errors: deque[str] = deque(maxlen=20)
         self._interrupted = False
@@ -171,6 +182,9 @@ class OpenClaude:
         self._tree = tree(self._process)
         self._stderr = threading.Thread(target=self._read_errors, daemon=True)
         self._stderr.start()
+        if through is not None:
+            with suppress(ClaudeClosed):  # Its end is told by itself.
+                self._request(gate.INITIALIZE)
         threading.Thread(target=self._read, name="claude", daemon=True).start()
 
     # --- to Claude ----------------------------------------------------------------------
@@ -183,20 +197,22 @@ class OpenClaude:
 
     def interrupt(self) -> None:
         self._interrupted = True
-        self._write(
-            {
-                "type": "control_request",
-                "request_id": str(uuid.uuid4()),
-                "request": {"subtype": "interrupt"},
-            }
-        )
+        self._interrupts.add(self._request({"subtype": "interrupt"}))
+
+    def _request(self, request: dict) -> str:
+        key = str(uuid.uuid4())
+        self._write({"type": "control_request", "request_id": key, "request": request})
+        return key
 
     def allow(self, question: Question) -> None:
+        if question.is_refused:
+            self._answer_refused(question, gate.Answer(is_yes=True))
+            return
         # Claude offers to write some rules into the project's settings. A yes given here holds for
         # this open session only.
         remembered = [{**offer, "destination": "session"} for offer in question.offers]
         self._decide(
-            question,
+            question.request_id,
             {
                 "behavior": "allow",
                 "updatedInput": question.input,
@@ -205,7 +221,15 @@ class OpenClaude:
         )
 
     def deny(self, question: Question, reason: str) -> None:
-        self._decide(question, {"behavior": "deny", "message": reason})
+        if question.is_refused:
+            self._answer_refused(question, gate.Answer(is_yes=False, reason=reason))
+            return
+        self._decide(question.request_id, {"behavior": "deny", "message": reason})
+
+    def _answer_refused(self, question: Question, answer: gate.Answer) -> None:
+        """Also a no is told at the second try, because only there it can carry its reason."""
+        self._gate.keep(question.agent, question.tool, question.input, answer)
+        self._decide(question.request_id, gate.TRY_AGAIN)
 
     def close(self, seconds: float = 10) -> None:
         """Let Claude end by itself, and end it when it does not."""
@@ -221,13 +245,13 @@ class OpenClaude:
         with suppress(subprocess.TimeoutExpired):
             self._process.wait(5)
 
-    def _decide(self, question: Question, decision: dict) -> None:
+    def _decide(self, request_id: str, decision: dict) -> None:
         self._write(
             {
                 "type": "control_response",
                 "response": {
                     "subtype": "success",
-                    "request_id": question.request_id,
+                    "request_id": request_id,
                     "response": decision,
                 },
             }
@@ -271,7 +295,10 @@ class OpenClaude:
             self._listener.withdrawn(message.get("request_id", ""))
         elif kind == "control_response":
             # Without a turn of its own there is no result either: only this says that it stopped.
-            if self._interrupted and not self._in_turn:
+            key = (message.get("response") or {}).get("request_id")
+            is_ours = key in self._interrupts
+            self._interrupts.discard(key)
+            if is_ours and self._interrupted and not self._in_turn:
                 self._interrupted = False
                 self._listener.replied(Reply("", "", is_error=True, was_interrupted=True))
         elif kind == "assistant":
@@ -366,12 +393,17 @@ class OpenClaude:
         self._interrupted = self._in_turn = False
         self._calls.clear()
         self._done.clear()
+        if self._gate is not None:
+            self._gate.forget()
         self._tell_calls()
         self._listener.replied(reply)
 
     def _take_request(self, message: dict) -> None:
         request = message.get("request", {})
         request_id = message.get("request_id", "")
+        if request.get("subtype") == "hook_callback" and self._gate is not None:
+            self._take_hook(request_id, request)
+            return
         if request.get("subtype") != "can_use_tool":
             self._write(
                 {
@@ -385,8 +417,10 @@ class OpenClaude:
             )
             return
         tool, given = request.get("tool_name", ""), request.get("input") or {}
-        offers = tuple(request.get("permission_suggestions") or ())
-        if request.get("decision_reason_type") == "workingDir" and not offers:
+        kind = request.get("decision_reason_type")
+        # Where somebody has doubts about one call, a yes is for that call only.
+        offers = tuple(request.get("permission_suggestions") or ()) if kind not in _DOUBTS else ()
+        if kind == "workingDir" and not offers:
             offers = ({"type": "addDirectories", "directories": [_folder_of(given)]},)
         self._listener.asked(
             Question(
@@ -397,8 +431,28 @@ class OpenClaude:
                 offers=offers,
                 is_routine=tool in FILE_TOOLS and _only_our_rule(request),
                 is_of_subagent=bool(request.get("agent_id")),
+                agent=request.get("agent_id") or "",
             )
         )
+
+    def _take_hook(self, request_id: str, request: dict) -> None:
+        told = request.get("input") or {}
+        tool, given = told.get("tool_name", ""), told.get("tool_input") or {}
+        agent = told.get("agent_id") or ""
+        if request.get("callback_id") == gate.REFUSED:
+            why = gate.why_refused(told.get("reason", ""))
+            question = Question(
+                request_id=request_id,
+                tool=tool,
+                input=given,
+                reason=why,
+                is_of_subagent=bool(agent),
+                agent=agent,
+                is_refused=True,
+            )
+            self._listener.asked(question)
+            return
+        self._decide(request_id, self._gate.take(agent, tool, given) or {})
 
 
 def _short_name(tool: str, given: dict) -> str:

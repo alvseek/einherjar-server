@@ -24,6 +24,7 @@ from pathlib import Path
 from einherjar_cli.keeper import records, temporary
 from einherjar_cli.keeper.asking import also_allowed
 from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, Question, Reply
+from einherjar_cli.keeper.gate import Gate
 from einherjar_cli.keeper.reading import last_said
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
@@ -157,7 +158,11 @@ class Keeper(WithUser):
         self._publish()
         if start.temp:
             temporary.make(start.temp)
-        self._claude = open_claude(start.argv, cwd=start.folder, env=start.env, listener=self)
+        # A worker with a definition never asks: that is its limit.
+        gate = None if start.is_limited else Gate()
+        self._claude = open_claude(
+            start.argv, cwd=start.folder, env=start.env, listener=self, through=gate
+        )
 
     @property
     def claude_home(self) -> Path:

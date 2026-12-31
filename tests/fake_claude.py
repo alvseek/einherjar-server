@@ -90,6 +90,55 @@ def ask(
     return decisions.get(request_id)
 
 
+hooks = {}
+
+
+def call_hook(event, tool, given, **more):
+    """What the keeper answers. None: it wants no such hook, or the question was taken back."""
+    if event not in hooks:
+        return None
+    request_id = uuid.uuid4().hex
+    told = {"hook_event_name": event, "tool_name": tool, "tool_input": given, "cwd": os.getcwd()}
+    asking.append(request_id)
+    request = {
+        "subtype": "hook_callback",
+        "callback_id": hooks[event][0]["hookCallbackIds"][0],
+        "input": {**told, **more},
+    }
+    say(type="control_request", request_id=request_id, request=request)
+    with arrived:
+        arrived.wait_for(lambda: request_id in decisions or request_id not in asking)
+        if request_id in asking:
+            asking.remove(request_id)
+    return decisions.get(request_id)
+
+
+def attempt(command, is_refused, agent=None, reason="[Unwanted Actions]"):
+    """One try of a command, as Claude Code goes about it: ran, or why not."""
+    given = {"command": command, "description": uuid.uuid4().hex}  # Other words at each try.
+    more = {"agent_id": agent} if agent else {}
+    said = (call_hook("PreToolUse", "Bash", given, **more) or {}).get("hookSpecificOutput", {})
+    if said.get("permissionDecision") == "deny":
+        return said["permissionDecisionReason"]
+    if said.get("permissionDecision") == "ask":
+        offer = {"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "x"}]}
+        why = {"decision_reason_type": "hook", "decision_reason": said["permissionDecisionReason"]}
+        answer = ask(uuid.uuid4().hex, [offer], tool="Bash", command=command, agent=agent, **why)
+        if answer is None:
+            return None
+        if answer["behavior"] != "allow":
+            return answer["message"]
+        return f"ran, {len(answer.get('updatedPermissions') or ())} remembered"
+    if said.get("permissionDecision") == "allow" or not is_refused:
+        return "ran"
+    if "PermissionDenied" not in hooks:
+        return "refused"
+    answer = call_hook("PermissionDenied", "Bash", given, reason=reason, **more)
+    if answer is None:
+        return None
+    return "again" if answer.get("hookSpecificOutput", {}).get("retry") else "refused"
+
+
 def ask_all(paths):
     """Ask for every path at once, as Claude does for several tools in one step."""
     answers = {}
@@ -192,6 +241,15 @@ def turn(text):
         if decision is None:
             return finish(None, "error_during_execution")
         return finish(json.dumps(decision))
+    if word in ("refuse", "run", "run-behind"):
+        # refuse <json: the commands that are tried one after the other>: all are refused at first
+        is_refused, agent = word == "refuse", "a1" if word == "run-behind" else None
+        found = []
+        for command in json.loads(rest):
+            found.append(attempt(command, is_refused, agent))
+            if found[-1] is None:
+                return finish(None, "error_during_execution")
+        return finish(json.dumps(found))
     if word == "several":
         # several <paths>: a question for each, all open at the same time
         answers = ask_all(rest.split())
@@ -291,6 +349,10 @@ for line in sys.stdin.buffer:
         elif message["type"] == "control_response":
             response = message["response"]
             decisions[response["request_id"]] = response.get("response")
+        elif message["request"]["subtype"] == "initialize":
+            hooks.update(message["request"]["hooks"])
+            answer = {"subtype": "success", "request_id": message["request_id"], "response": {}}
+            say(type="control_response", response=answer)
         elif message["request"]["subtype"] == "interrupt":
             take_back(list(asking))
             answer = {"subtype": "success", "request_id": message["request_id"]}
