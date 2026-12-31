@@ -21,11 +21,41 @@ from einherjar_cli.keeper.claude import FILE_TOOLS
 
 PROJECT_FILE = ".einherjar.json"
 
+#: What of Git throws away work that is not committed, and may be the user's own. A plain name after
+#: `checkout` or `restore` is left to Claude's judgement: it can be a branch, or only be unstaged.
+_THROWS_AWAY = (
+    "reset --hard*",
+    "clean -*f*",
+    "checkout -- *",
+    "checkout * -- *",
+    "checkout .",
+    "checkout -f*",
+    "checkout --force*",
+    "checkout * -f*",
+    "checkout * --force*",
+    "restore .",
+    "restore -- *",
+    "restore -W*",
+    "restore -s*",
+    "restore --worktree*",
+    "restore --source*",
+    "restore * -W*",
+    "restore * --worktree*",
+    "switch -f*",
+    "switch --force*",
+    "switch --discard-changes*",
+    "switch * -f*",
+    "switch * --force*",
+    "switch * --discard-changes*",
+    "stash drop*",
+    "stash clear*",
+)
 ASK_FIRST = (
     # push and publish
     "git push",
     "git push *",
-    # Options come first there. `git * push *` would mean `git stash push` as well.
+    # Options come first there. `git * push *` would mean `git stash push` as well. With `-C` it
+    # still does, and asks: no rule can tell the two apart, and a push must not slip through.
     "git -* push",
     "git -* push *",
     "gh release *",
@@ -48,23 +78,7 @@ ASK_FIRST = (
     "gcloud *",
     "ssh *",
     "scp *",
-    # throw away work that is not committed. It may be the user's own. `git clean -n` only looks.
-    "git reset --hard*",
-    "git -* reset --hard*",
-    "git clean -*f*",
-    "git -* clean -*f*",
-    "git checkout -- *",
-    "git checkout * -- *",
-    "git checkout .",
-    "git checkout -f*",
-    "git -* checkout -- *",
-    "git restore *",
-    "git -* restore *",
-    "git switch --discard-changes*",
-    "git stash drop*",
-    "git stash clear*",
-    "git -* stash drop*",
-    "git -* stash clear*",
+    *(f"git {options}{each}" for options in ("", "-* ") for each in _THROWS_AWAY),
     # databases
     "psql *",
     "mysql *",

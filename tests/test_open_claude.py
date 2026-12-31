@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from einherjar_cli.keeper import gate
 from einherjar_cli.keeper.claude import ClaudeClosed, OpenClaude, _short_name
 from einherjar_cli.keeper.records import process_birth
 
@@ -226,3 +227,28 @@ def test_a_busy_claude_ends_with_the_process_that_holds_it(tmp_path) -> None:
     while _is_running(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not _is_running(pid)
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        {"subtype": "hook_callback", "callback_id": gate.BEFORE, "input": {"tool_name": "Read"}},
+        {"subtype": "something new"},
+    ],
+)
+def test_its_end_is_told_also_when_it_closes_before_an_answer(tmp_path, request_) -> None:
+    message = {"type": "control_request", "request_id": "1", "request": request_}
+    program = "import os, sys, time; sys.stdin.readline(); os.close(0); "
+    program += f"print({json.dumps(message)!r}, flush=True); time.sleep(0.3)"
+    heard = Heard()
+    claude = OpenClaude(
+        [sys._base_executable, "-c", program],
+        cwd=str(tmp_path),
+        env=os.environ,
+        listener=heard,
+        through=gate.Gate(),
+    )
+    try:
+        assert heard.events.get(timeout=5)[0] == "ended"
+    finally:
+        claude.kill()

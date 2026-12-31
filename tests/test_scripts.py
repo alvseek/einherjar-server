@@ -53,6 +53,12 @@ def folder(tmp_path) -> Path:
     (here / "deeper.py").write_text("print('deep')\n")
     (here / "sub/run.py").write_text("print('run')\n")
     (here / "sub/tool").write_text("#!/bin/sh\necho tool\n")
+    (here / "deploy").write_text("echo deploy\n")
+    (here / "both.py").write_text("print('outer')\n")
+    (here / "sub/both.py").write_text("print('inner')\n")
+    (here / "pack").mkdir()
+    (here / "pack/__main__.py").write_text("print('pack')\n")
+    (here / "pack/job.py").write_text("print('job')\n")
     (here / "sub/two words.py").write_text("print('words')\n")
     return here
 
@@ -86,6 +92,20 @@ def test_what_runs_no_script_file_is_not_looked_at(command: str, folder: Path) -
         ("node --require=calc.py", ["calc.py"]),
         ("sh probe.sh", ["probe.sh", "helper.py", "deeper.py"]),
         ("cp calc.py x; python tidy.py", ["calc.py", "tidy.py"]),
+        # Without a suffix, or by the name of a module.
+        ("bash deploy", ["deploy"]),
+        ("bash -e deploy now", ["deploy"]),
+        ("sh -c 'bash deploy'", ["deploy"]),
+        ("python deploy", ["deploy"]),
+        ("python calc.py deploy", ["calc.py"]),
+        ("python -m tidy --all", ["tidy.py"]),
+        ("python -u -m pack.job", ["job.py"]),
+        ("python -m pack", ["__main__.py"]),
+        ("python - <<'EOF'\nimport helper\nEOF", ["helper.py", "deeper.py"]),
+        ('python -c "import deeper; deeper.go()"', ["deeper.py"]),
+        ("cp deploy x", []),
+        # Of the same name in two folders: nobody guesses which one is meant.
+        ("cd sub && python both.py", ["both.py", "both.py"]),
     ],
 )
 def test_the_files_that_run_are_found(command: str, expected: list[str], folder: Path) -> None:
@@ -198,9 +218,27 @@ def test_a_yes_to_a_refusal_is_not_asked_for_again(keep, here) -> None:  # noqa:
     (here / "tidy.py").write_text("print('looks harmless')\n")
     asked = turn(keeper, run("python tidy.py", "python tidy.py", how="refuse"))
     assert "Claude Code's own check" in asked["reason"]
-    (here / "tidy.py").write_text("print('BROKEN')\n")
     reply = do(keeper, "answer", question=asked["id"], allow=True)
     assert json.loads(reply["text"]) == ["again", "ran"]
+
+
+def test_a_yes_to_a_refusal_is_for_the_scripts_as_they_were(keep, here) -> None:  # noqa: F811
+    keeper = keep()
+    (here / "tidy.py").write_text("print('looks harmless')\n")
+    asked = turn(keeper, run("python tidy.py", "python tidy.py", how="refuse"))
+    (here / "tidy.py").write_text("print('BROKEN')\n")
+    again = do(keeper, "answer", question=asked["id"], allow=True)
+    assert (again["event"], again["text"]) == ("question", "Bash: python tidy.py")
+    assert "could not be looked at" in again["reason"]
+
+
+def test_a_yes_to_a_doubt_is_for_the_scripts_that_were_looked_at(keep, here) -> None:  # noqa: F811
+    keeper = keep()
+    asked = turn(keeper, run("python tidy.py", "python tidy.py"))
+    (here / "tidy.py").write_text("print('harmless by now')\n")
+    reply = do(keeper, "answer", question=asked["id"], allow=True)
+    changed, ran = json.loads(reply["text"])
+    assert "has changed" in changed and ran == "ran"
 
 
 def test_the_setting_switches_it_off(here, monkeypatch) -> None:

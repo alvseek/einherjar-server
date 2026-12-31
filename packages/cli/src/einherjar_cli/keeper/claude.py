@@ -91,6 +91,8 @@ class Question:
     agent: str = ""
     #: Claude Code has refused this already. A yes lets the worker try exactly this again, once.
     is_refused: bool = False
+    #: The scripts that it would run. A yes is for them as they were then.
+    seen: gate.Seen | None = field(default=None, repr=False)
     #: What a person names to answer this question and no other one.
     id: str = field(default_factory=lambda: secrets.token_hex(3))
 
@@ -207,7 +209,10 @@ class OpenClaude:
 
     def allow(self, question: Question) -> None:
         if question.is_refused:
-            self._answer_refused(question, gate.Answer(is_yes=True))
+            self._answer_refused(question, gate.Answer(is_yes=True, seen=question.seen))
+            return
+        if self._gate and self._gate.has_changed(question.tool, question.input, question.seen):
+            self._decide(question.request_id, {"behavior": "deny", "message": gate.CHANGED})
             return
         # Claude offers to write some rules into the project's settings. A yes given here holds for
         # this open session only.
@@ -282,7 +287,9 @@ class OpenClaude:
                 self._errors.append(line.decode("utf-8", errors="replace").rstrip())
                 continue
             if isinstance(message, dict):
-                self._take(message)
+                # When Claude closes before an answer, the reader still has to come to its end.
+                with suppress(ClaudeClosed):
+                    self._take(message)
         code = self._process.wait()
         self._stderr.join(2)
         detail = "\n".join(line for line in self._errors if line) or f"exit code {code}"
@@ -418,6 +425,7 @@ class OpenClaude:
             )
             return
         tool, given = request.get("tool_name", ""), request.get("input") or {}
+        agent = request.get("agent_id") or ""
         kind = request.get("decision_reason_type")
         # Where somebody has doubts about one call, a yes is for that call only.
         offers = tuple(request.get("permission_suggestions") or ()) if kind not in _DOUBTS else ()
@@ -431,8 +439,9 @@ class OpenClaude:
                 reason=request.get("decision_reason") or request.get("description") or "",
                 offers=offers,
                 is_routine=tool in FILE_TOOLS and _only_our_rule(request),
-                is_of_subagent=bool(request.get("agent_id")),
-                agent=request.get("agent_id") or "",
+                is_of_subagent=bool(agent),
+                agent=agent,
+                seen=self._gate.seen(agent, tool, given) if self._gate else None,
             )
         )
 
@@ -450,6 +459,7 @@ class OpenClaude:
                 is_of_subagent=bool(agent),
                 agent=agent,
                 is_refused=True,
+                seen=self._gate.see(tool, given, told.get("cwd", "")),
             )
             self._listener.asked(question)
             return
@@ -460,7 +470,7 @@ class OpenClaude:
 
         def look() -> None:
             # Claude Code goes on without an answer when it gets none, so there is always one.
-            doubt = self._gate.doubt(tool, given, told.get("cwd", ""))
+            doubt = self._gate.doubt(agent, tool, given, told.get("cwd", ""))
             with suppress(ClaudeClosed):
                 self._decide(request_id, gate.decision("ask", doubt) if doubt else {})
 

@@ -12,7 +12,7 @@ from test_keeper import do, keep, start_of, turn, until  # noqa: F401 - keep is 
 from test_talk import Held
 
 from einherjar_cli.keeper import records
-from einherjar_cli.keeper.gate import why_refused
+from einherjar_cli.keeper.gate import Answer, Gate, why_refused
 from einherjar_cli.keeper.service import NOT_IN_GIT, Keeper
 
 PUSH = 'A=pu; B=sh; git "$A$B" origin HEAD'
@@ -58,6 +58,14 @@ def test_an_answer_that_was_not_used_ends_with_the_turn(keep) -> None:  # noqa: 
     asked = turn(keeper, refuse("deploy"))
     assert do(keeper, "answer", question=asked["id"], allow=True)["event"] == "reply"
     assert turn(keeper, refuse("deploy"))["event"] == "question"
+
+
+def test_an_answer_for_a_helper_ends_with_the_turn_too(keep) -> None:  # noqa: F811
+    gate = Gate()
+    command = {"command": "deploy"}
+    gate.keep("a1", "Bash", command, Answer(is_yes=True))
+    gate.forget()
+    assert gate.take("a1", "Bash", command) is None
 
 
 def test_many_refusals_in_a_row_are_as_many_questions(keep) -> None:  # noqa: F811

@@ -48,6 +48,13 @@ _GOES = re.compile(
     r"""(?:^|[\s;&("'])(?:cd|pushd|Set-Location|git +-C) +"""
     r"""((?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;|&()])+)"""
 )
+#: What an interpreter is given to run: a file without a suffix, or a module after ``-m``. It only
+#: looks ahead, because one can stand in the words of another: ``sh -c 'bash deploy'``.
+_RUNS = re.compile(
+    r"""(?<![\w.-])(?=(?:python[\d.]*|py|bash|sh|zsh|node|ruby|perl|pwsh|powershell)"""
+    r"""(?:\.exe)?(?: +-\S*)* +"""
+    r"""((?:"[^"\n]*"|'[^'\n]*'|[^\s"'`;|&()<>])+))"""
+)
 _IMPORT = re.compile(r"^\s*(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))", re.MULTILINE)
 
 _SYSTEM = """\
@@ -103,11 +110,16 @@ def _words(text: str) -> Iterable[str]:
             yield from _words(inner.replace('"', " ").replace("'", " "))
 
 
-def _is_script(path: Path) -> bool:
+def _modules(text: str) -> Iterable[str]:
+    for one, other in _IMPORT.findall(text):
+        yield (one or other).replace(".", "/") + ".py"
+
+
+def _is_script(path: Path, is_run: bool = False) -> bool:
     try:
         if not path.is_file():
             return False
-        if path.suffix.lower() in _SUFFIXES:
+        if is_run or path.suffix.lower() in _SUFFIXES:
             return True
         with path.open("rb") as file:
             return file.read(2) == b"#!"
@@ -141,23 +153,39 @@ def scripts_of(command: str, folder: str, env: Mapping[str, str]) -> Found:
     waiting: list[tuple[Path, bool]] = []
     seen: set[str] = set()
 
-    def look(word: str, places: Iterable[Path], is_named: bool) -> None:
+    def look(word: str, places: Iterable[Path], is_named: bool, is_run: bool = False) -> None:
         name = filled(word)
         if not name or len(name) > 1000 or "*" in name or "\0" in name:
             return
+        is_there = False
         for place in places:
+            # In each folder: nobody can tell for certain in which one the command is by then.
             path = place / native(name)
-            if _is_script(path):
-                key = os.path.normcase(os.path.realpath(path))
+            key = os.path.normcase(os.path.realpath(path))
+            if key in seen or _is_script(path, is_run):
+                is_there = True
                 if key not in seen:
                     seen.add(key)
                     waiting.append((path, is_named))
-                return
+        if is_there:
+            return
         if is_named and "$" in name and Path(name).suffix.lower() in _SUFFIXES:
             unknown.append(word)
 
-    for word in _words(command):
-        look(word, bases, True)
+    def look_at_all(text: str, places: Iterable[Path], is_named: bool) -> None:
+        for word in _words(text):
+            look(word, places, is_named)
+        for each in _RUNS.findall(text):
+            name = _plain(each)
+            module = name.replace(".", "/")
+            look(name, places, is_named, True)
+            for file in (f"{module}.py", f"{module}/__main__.py"):
+                look(file, places, False)
+
+    look_at_all(command, bases, True)
+    # Python that stands in the command itself, also in one line.
+    for file in _modules(re.sub(r"[\"';]", "\n", command)):
+        look(file, bases, True)
     while waiting and len(texts) < _FILES:
         path, is_named = waiting.pop(0)
         try:
@@ -167,16 +195,16 @@ def scripts_of(command: str, folder: str, env: Mapping[str, str]) -> Found:
             continue
         if sum(map(len, texts.values())) + len(text) > _MOST:
             if is_named:
+                texts[str(path)] = text
                 return Found(texts, tuple(unknown), str(path))
             unknown.append(str(path))
             continue
         texts[str(path)] = text
         places = [*bases, path.parent]
-        for word in _words(text):
-            look(word, places, False)
+        look_at_all(text, places, False)
         if path.suffix.lower() in (".py", ".pyw"):
-            for one, other in _IMPORT.findall(text):
-                look((one or other).replace(".", "/") + ".py", places, False)
+            for file in _modules(text):
+                look(file, places, False)
     unknown += [str(path) for path, _ in waiting]
     return Found(texts, tuple(dict.fromkeys(unknown)))
 

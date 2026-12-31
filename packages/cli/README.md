@@ -137,7 +137,9 @@ finishes its turn first.)
   which:
     1. A short list of commands always asks: those that push, publish, deploy or reach a database,
        and those of Git that throw away uncommitted work, such as `git reset --hard`, `git clean -f`,
-       `git restore` and `git stash drop`. `git stash push` and `pop` are free.
+       `git restore .` and `git stash drop`. A single file named after `git checkout` or
+       `git restore` is left to number 3. `git stash push` and `pop` are free, but `git -C <folder>
+       stash push` asks, because no rule can tell it from a push.
     2. A look at script files. When a command runs one, such as `python tidy.py`, a small model
        (Haiku) reads the command, the file, the script files and modules beside it that it names, and
        the task. This takes about three seconds and $0.0003 to $0.0005 each time; the same command
@@ -145,7 +147,8 @@ finishes its turn first.)
        more than 40 seconds, or meets a script of more than 200,000 characters.
     3. Claude Code's own judgement (its `auto` mode), which is told the list above in words. What it
        refuses becomes a question. A yes lets the worker try exactly this command again, once. A no
-       reaches the worker with your reason.
+       reaches the worker with your reason. A yes ends with the turn, and it is for the script files
+       as they were when you were asked: when one has changed, it is looked at anew.
     4. The worker's own tool for writing a file asks before it replaces one that Git does not have
        as it is now, unless this worker made it. An edit of a part does not ask.
 
