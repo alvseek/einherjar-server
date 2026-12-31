@@ -106,7 +106,7 @@ def test_while_the_user_is_there_the_question_is_the_users(keep) -> None:  # noq
     words = refuse("push", "push")
     say = {"kind": "say", "id": "1", "text": words, "spoken": False, "when": "ask"}
     line.heard.put(say)
-    until(lambda: keeper._shown is not None)
+    until(lambda: any(each["kind"] == "question" for each in line.said))
     question = [each for each in line.said if each["kind"] == "question"][-1]["question"]
     assert (question["text"], question["for"], question["whole"]) == ("Bash: push", "user", True)
     assert do(keeper, "answer", question=question["id"], allow=True)["event"] == "busy"

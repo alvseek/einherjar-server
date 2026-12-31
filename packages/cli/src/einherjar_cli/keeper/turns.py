@@ -10,6 +10,7 @@ from pathlib import Path
 from einherjar_cli.keeper import launch, link, records, temporary
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.service import Start
+from einherjar_cli.settings import script_check_is_on
 from einherjar_cli.transport.adapters import TurnRequest, open_argv, resolve_worker_command
 from einherjar_cli.transport.worker import definition_of, write_worker_files
 
@@ -59,6 +60,7 @@ def _start(request: TurnRequest, files: Path, known: KnownWorker | None) -> Star
         is_limited=request.worker is not None,
         temp=temp,
         user_spoke=known.user_spoke if known else False,
+        checks_scripts=script_check_is_on(),
     )
 
 

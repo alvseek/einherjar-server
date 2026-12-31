@@ -23,6 +23,7 @@ from typing import Protocol
 from einherjar_cli.keeper import gate
 from einherjar_cli.keeper.asking import whole_text
 from einherjar_cli.keeper.job import Tree, start_options
+from einherjar_cli.keeper.repository import SHELL_TOOLS
 
 #: Options that keep Claude open and let it ask. The caller adds the session and its limits.
 OPEN_OPTIONS = (
@@ -452,7 +453,18 @@ class OpenClaude:
             )
             self._listener.asked(question)
             return
-        self._decide(request_id, self._gate.take(agent, tool, given) or {})
+        answer = self._gate.take(agent, tool, given)
+        if answer is not None or tool not in SHELL_TOOLS:
+            self._decide(request_id, answer or {})
+            return
+
+        def look() -> None:
+            # Claude Code goes on without an answer when it gets none, so there is always one.
+            doubt = self._gate.doubt(tool, given, told.get("cwd", ""))
+            with suppress(ClaudeClosed):
+                self._decide(request_id, gate.decision("ask", doubt) if doubt else {})
+
+        threading.Thread(target=look, daemon=True).start()
 
 
 def _short_name(tool: str, given: dict) -> str:

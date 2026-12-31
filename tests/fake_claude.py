@@ -9,6 +9,22 @@ import threading
 import time
 import uuid
 
+if "json" in sys.argv:
+    # One question and one answer, as for the look at a script. The text itself says what comes.
+    asked = sys.stdin.buffer.read().decode()
+    if "BROKEN" in asked:
+        sys.exit("the fake is not signed in")
+    if "SLOW" in asked:
+        time.sleep(20)
+    text = "Well, maybe." if "UNSURE" in asked else "ALLOW: it only prints."
+    if "rmtree" in asked:
+        text = "ASK: tidy.py deletes ../neighbour"
+    if log := os.environ.get("FAKE_LOOKS"):
+        with open(log, "a", encoding="utf-8") as file:
+            file.write(json.dumps([sys.argv[1:], asked]) + "\n")
+    print(json.dumps({"result": text, "is_error": False}))
+    sys.exit()
+
 session = next(
     (sys.argv[i + 1] for i, a in enumerate(sys.argv) if a in ("--session-id", "--resume")), "none"
 )

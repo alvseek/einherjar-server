@@ -122,8 +122,10 @@ finishes its turn first.)
   not before 30 days without use. `workers` names it from 100 MB on; with `--json`, `temp_bytes`
   has the size, or `null` when it took more than a second to count. The shared worker keeps one folder for all tasks until it is opened anew. A worker
   with a definition has none.
-- **Questions.** It asks before it touches another folder, and before commands that reach others or
-  cannot be undone. `ask` then returns the question with its id, and `allow` or `deny` goes on.
+- **Questions.** It asks before it touches another folder, and before what only you may allow: push,
+  publish, deploy, deleting outside its folder, changing a database, stopping other workers or
+  programs, other people's data, `~/.claude` and installed programs, sending files out of the PC, and
+  what costs money. `ask` then returns the question with its id, and `allow` or `deny` goes on.
   Several can be open at once: they are shown one after the other, and an answer returns the next
   one. An answer reaches only the question whose id it names, and only while that one is shown;
   otherwise it is refused and nothing happens. `stop` ends all open questions.
@@ -131,10 +133,30 @@ finishes its turn first.)
   goes (`-`) and what comes (`+`). `folder:` and `and later:` name what a yes allows beyond that,
   until the worker is closed. Of a long one the first 3,000 characters are shown, and how many are
   missing; `einherjar wait <ref> --whole` shows all of it.
-  Claude Code judges other commands itself (its `auto` mode). The list of commands catches the usual
-  way to write them, not every way: what must be safe for certain has to be out of a worker's reach.
-- **Your own list.** `.einherjar.json` in the folder replaces the built-in list:
-  `{"askFirst": ["git push *", "make deploy"]}`. It is read when the worker is opened.
+- **Who finds what to ask.** Three things do, one after the other. `reason:` in the question says
+  which:
+    1. A short list of commands that push, publish, deploy or reach a database always asks.
+    2. A look at script files. When a command runs one, such as `python tidy.py`, a small model
+       (Haiku) reads the command, the file, the script files and modules beside it that it names, and
+       the task. This takes about three seconds and $0.0003 to $0.0005 each time; the same command
+       with the same files is looked at once. Any doubt asks, and so does a look that fails, takes
+       more than 40 seconds, or meets a script of more than 200,000 characters.
+    3. Claude Code's own judgement (its `auto` mode), which is told the list above in words. What it
+       refuses becomes a question. A yes lets the worker try exactly this command again, once. A no
+       reaches the worker with your reason.
+
+  Your own settings of Claude Code stay as they are. When your message to the worker names an exact
+  command, Claude Code takes that for your permission, unless the short list has it.
+- **What leaves this PC.** The look at scripts sends their text, the command and the task's title to
+  Anthropic, with the same sign-in as the worker and as its conversation does. Set
+  `EINHERJAR_SCRIPT_CHECK` to `off` to do without it, for workers opened from then on.
+- **A net, no wall.** All this catches mistakes and most hidden ways, not every way. A script can
+  change after it was looked at, `make` and `npm run` are judged by their name alone, and a model can
+  be wrong. What must be safe for certain has to be out of a worker's reach.
+- **Your own list.** `.einherjar.json` in the folder replaces the short list:
+  `{"askFirst": ["git push *", "make deploy"]}`. It is read when the worker is opened. Leave out
+  everyday commands such as `rm *`: with a rule for one, Claude Code asks for every command that it
+  cannot take apart, such as a loop with a variable.
 - **Busy.** A second message is refused while it works, unless `--interrupt` gives it the new
   instruction instead.
 - **Closing it yourself.** `close-worker`, and Close in the tray, let a worker started with `ask`

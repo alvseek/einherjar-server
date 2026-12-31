@@ -5,6 +5,9 @@ it. It tells its hooks, though, and it waits for their answer. So a refusal beco
 any other. Claude Code takes no yes there; it only lets the worker try again. The answer is kept
 until then, and it holds for exactly that call, once.
 
+The same hooks see each call before it runs. A command that runs a script file is looked at first,
+see ``scripts.py``, because Claude Code judges only what stands in the command.
+
 Hooks reach the keeper over Claude's own output and input. Nothing is written into any settings.
 """
 
@@ -14,9 +17,10 @@ import re
 from dataclasses import dataclass
 
 from einherjar_cli.keeper.asking import whole_text
+from einherjar_cli.keeper.scripts import Look
 
 BEFORE, REFUSED = "before", "refused"
-#: Seconds. A question may stay open as long as the worker.
+#: Seconds. A look at a script ends long before. A question may stay open as long as the worker.
 _BEFORE_SECONDS, _REFUSED_SECONDS = 300, 30 * 86400
 _NO_RULE = re.compile(r"\s*\[No rule named\].*", re.DOTALL)
 _STOPPED = "Claude Code's own check stopped this"
@@ -65,9 +69,22 @@ class Answer:
 class Gate:
     """The answers that wait for a second try. Belongs to whoever holds one Claude."""
 
-    def __init__(self) -> None:
+    def __init__(self, look: Look | None = None) -> None:
+        """Without a ``look`` nobody reads the scripts that a command runs."""
         #: By the agent within Claude, empty for Claude itself, and all that the call would do.
         self._answers: dict[tuple[str, str], Answer] = {}
+
+        self._look = look
+
+    def doubt(self, tool: str, given: dict, folder: str) -> str:
+        """Why somebody should be asked before this call. It can take a while. Empty: no reason."""
+        if self._look is None:
+            return ""
+        try:
+            found = self._look.finds(tool, given, folder)
+            return self._look.doubt(given, found) if found else ""
+        except Exception as exc:  # noqa: BLE001 - whatever failed, nobody has looked
+            return f"The script files could not be looked at: {str(exc) or type(exc).__name__}"
 
     def keep(self, agent: str, tool: str, given: dict, answer: Answer) -> None:
         self._answers[agent, whole_text(tool, given)] = answer

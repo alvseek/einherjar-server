@@ -28,6 +28,7 @@ from einherjar_cli.keeper.gate import Gate
 from einherjar_cli.keeper.reading import last_said
 from einherjar_cli.keeper.records import KnownWorker, OpenWorker
 from einherjar_cli.keeper.repository import SHELL_TOOLS, Repositories
+from einherjar_cli.keeper.scripts import Look
 from einherjar_cli.keeper.talk import (
     CALLER,
     NO_TOOLS,
@@ -93,6 +94,8 @@ class Start:
     temp: str = ""
     #: The last words it got were the user's own.
     user_spoke: bool = False
+    #: A cheap model looks at a script file before a command runs it.
+    checks_scripts: bool = True
 
 
 @dataclass(frozen=True)
@@ -159,10 +162,17 @@ class Keeper(WithUser):
         if start.temp:
             temporary.make(start.temp)
         # A worker with a definition never asks: that is its limit.
-        gate = None if start.is_limited else Gate()
+        gate = None if start.is_limited else Gate(self._look() if start.checks_scripts else None)
         self._claude = open_claude(
             start.argv, cwd=start.folder, env=start.env, listener=self, through=gate
         )
+
+    def _look(self) -> Look:
+        """With the same Claude Code and the same sign-in as the worker's."""
+        argv = self._start.argv
+        program = argv[: next((n for n, each in enumerate(argv) if each[:1] == "-"), len(argv))]
+        folders = [each for each in (self._start.folder, self._start.temp) if each]
+        return Look(program, self._start.env, folders, lambda: self.worker.task)
 
     @property
     def claude_home(self) -> Path:

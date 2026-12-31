@@ -78,7 +78,7 @@ class Repositories:
         match = _PUSH.fullmatch(command.strip())
         if match is None or _INTERPRETED.search(command.strip().removesuffix("2>&1")):
             return False
-        path = _native(match[1].strip("\"'"))
+        path = native(match[1].strip("\"'"))
         root = next((each for each in self.roots if _is_same(each, path)), None)
         if root is None or not self._pushes_one_branch(root):
             return False
@@ -148,7 +148,7 @@ def _count(number: int, what: str) -> str:
     return f"{number} {what}{'' if number == 1 else 's'}"
 
 
-def _native(path: str) -> Path:
+def native(path: str) -> Path:
     """The path as this system writes it. Git Bash writes ``C:/x`` as ``/c/x`` too."""
     drive = re.fullmatch(r"/([a-zA-Z])(/.*)", path) if os.name == "nt" else None
     return Path(f"{drive[1]}:{drive[2]}" if drive else path)

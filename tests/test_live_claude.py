@@ -371,7 +371,6 @@ def test_the_user_talks_to_it(tmp_path) -> None:
     """The signals of a turn, words that are confirmed, and nothing that is told twice."""
     here = tmp_path / "here"
     here.mkdir()
-    (here / "gone.txt").touch()
     pid, ref = os.getpid(), str(uuid.uuid4())
     worker = records.OpenWorker("k", pid, records.process_birth(pid), "", ref, str(here), "spawn")
     limits = limit_options(here, may_save=False, temp=tmp_path / "temp")
@@ -392,13 +391,13 @@ def test_the_user_talks_to_it(tmp_path) -> None:
     try:
         threading.Thread(target=keeper.talk, args=(line,), daemon=True).start()
         text = (
-            "Say one short sentence about maps. Then run the Bash command `rm gone.txt`, once. "
+            "Say one short sentence about maps. Then run the Bash command `git push`, once. "
             "Whatever comes of it, then say DONE and nothing else."
         )
         say = {"kind": "say", "id": "1", "text": text, "spoken": True, "when": "ask"}
         line.heard.put(say)
         question = until("question")["question"]
-        assert question["text"] == "Bash: rm gone.txt"
+        assert question["text"] == "Bash: git push"
         line.heard.put({"kind": "answer", "question": question["id"], "allow": False})
         until("work", now="answer")
         kinds = [said["kind"] for said in line.said]
@@ -407,7 +406,6 @@ def test_the_user_talks_to_it(tmp_path) -> None:
         assert now[:3] == ["began", "his", "asked"] and {"writes", "wants", "tool"} <= set(now)
         replies = [said["text"] for said in line.said if said["kind"] == "reply"]
         assert len(replies) == len(set(replies)) and "DONE" in replies[-1]
-        assert (here / "gone.txt").exists()
     finally:
         print(json.dumps(line.said, indent=1))
         line.heard.put(None)

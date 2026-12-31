@@ -45,3 +45,13 @@ class ClientSettings:
             project_mcp_url=os.getenv("EINHERJAR_PROJECT_MCP_URL", DEFAULT_PROJECT_MCP_URL),
             redirect_uri=os.getenv("EINHERJAR_REDIRECT_URI", DEFAULT_REDIRECT_URI),
         )
+
+
+def script_check_is_on() -> bool:
+    """Whether a cheap model looks at a script file before a worker runs it, see the README."""
+    return os.getenv("EINHERJAR_SCRIPT_CHECK", "").strip().lower() not in (
+        "off",
+        "0",
+        "false",
+        "no",
+    )
